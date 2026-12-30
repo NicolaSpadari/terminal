@@ -1,0 +1,423 @@
+/// The window of the settings: the sections at the left, their settings in groups. What it changes it leaves as effects.
+namespace term.page
+
+pub const WIN: u64 = 1
+pub const SIDE: f32 = 208.0
+const HEAD: f32 = 84.0
+const GUTTER: f32 = 32.0
+const MOST: f32 = 800.0
+const ROW: f32 = 58.0
+const GROUP: f32 = 42.0
+const CONTROL: f32 = 250.0
+const CONTROL_H: f32 = 30.0
+pub const LINE: f32 = 28.0
+const LINES: f32 = 9.0
+
+pub const SECTIONS: [(str, u32, str); 5] = [("General", 0xe29a, "Startup, quitting, and windows"), ("Appearance", 0xe1dd, "Customize the look and feel"), ("Terminal", 0xe181, "Configure terminal behavior"), ("Colors", 0xe59f, "Your own colors, over the ones of the theme"), ("Keybindings", 0xe284, "Customize shortcuts for tabs, panes, and app commands")]
+
+@derive(Copy, Eq)
+pub enum Row { Group(u64), Spec(u64), Color(u64), Key(u64) }
+
+/// What can be pressed. The numbers are places in `Page.rows`, but for `Section` and `Pick`.
+@derive(Copy, Eq)
+pub enum Stop { Search, Section(u64), File, Control(u64), Less(u64), More(u64), Reset(u64), Pick(u64) }
+
+/// The values one can pick from, and what is typed to find one.
+pub struct List { pub row: u64, pub all: Vec<(str, str)>, pub find: str = "", pub pick: u64 = 0, pub top: f32 = 0.0 }
+
+pub struct Page {
+    pub open: bool = false
+    pub w: f32 = 940.0
+    pub h: f32 = 680.0
+    pub focused: bool = false
+    pub config: term.config.Config = term.config.Config {}
+    pub binds: Vec<term.commands.Bind> = []
+    pub theme: term.themes.Theme
+    pub themes: Vec<(str, str)> = []
+    pub fonts: Vec<str> = []
+    pub section: u64 = 0
+    pub rows: Vec<Row> = []
+    pub query: ui.TextField = ui.TextField {}
+    pub top: f32 = 0.0
+    pub hot: Option<Stop> = .None
+    /// The field with the keyboard: the search, or the one of a row.
+    pub typing: Option<Stop> = .None
+    pub own: ui.TextField = ui.TextField {}
+    pub list: Option<List> = .None
+    /// The row that waits for a key.
+    pub catching: Option<u64> = .None
+    pub given: bool = false
+    pub effects: Vec<term.app.Effect> = []
+    pub shown_cursor: ui.PointerCursor = .Default
+}
+
+/// The settings of the section, or all that answer to what is sought.
+pub fn Page.fill(mut p: Page) {
+    p.rows.clear()
+    let q = p.query.value.trim().clone()
+    let group = ""
+    for i in 0..term.specs.TABLE.len {
+        let s = term.specs.TABLE[i]
+        if q.is_empty() { if s.section != SECTIONS[p.section].0 { continue } } else { let n = term.commands.score(q, s.title, "${s.about} ${s.find} ${s.group} ${s.key}") ?? continue; if n > 3 { continue } }
+        if s.group != group { group = s.group.clone(); p.rows.push(.Group(i)) }
+        p.rows.push(.Spec(i))
+    }
+    if q.is_empty() && p.section == 3 { for i in 0..term.config.COLORS.len { p.rows.push(.Color(i)) } }
+    if q.is_empty() && p.section == 4 || !q.is_empty() { for i in 0..term.commands.TABLE.len { let c = term.commands.TABLE[i]; if q.is_empty() && !listed(c) { continue }; if !q.is_empty() { let n = term.commands.score(q, c.title, "${c.find} shortcut key") ?? continue; if n > 3 { continue } }; p.rows.push(.Key(i)) } }
+    p.list = .None
+}
+
+fn listed(c: term.commands.Command) -> bool { !c.group.is_empty() || !c.keys.is_empty() || !c.menu.is_empty() }
+
+pub fn Row.high(r: Row) -> f32 { match r { .Group(_) => GROUP, .Spec(_) => ROW, _ => 42.0 } }
+
+/// Where the rows go, and the part of it that shows them.
+pub fn Page.room(p: Page) -> ui.Rect { let w = std.num.min(p.w - SIDE - GUTTER * 2.0, MOST); ui.Rect { x: SIDE + GUTTER, y: HEAD, w: std.num.max(w, 200.0), h: std.num.max(p.h - HEAD, 0.0) } }
+pub fn Page.row_rect(p: Page, i: u64) -> ui.Rect { let r = p.room(); let y = r.y + 6.0 - p.top; for k in 0..i { y += p.rows[k].high() }; ui.Rect { x: r.x, y, w: r.w, h: p.rows[i].high() } }
+pub fn Page.whole(p: Page) -> f32 { let h: f32 = 40.0; for r in p.rows { h += r.high() }; h }
+pub fn Page.section_rect(p: Page, i: u64) -> ui.Rect { ui.Rect { x: 10.0, y: 92.0 + 38.0 * i.to_f32(), w: SIDE - 20.0, h: 34.0 } }
+pub fn Page.search_rect(p: Page) -> ui.Rect { ui.Rect { x: 10.0, y: 48.0, w: SIDE - 20.0, h: 32.0 } }
+pub fn Page.file_rect(p: Page) -> ui.Rect { ui.Rect { x: 10.0, y: p.h - 46.0, w: SIDE - 20.0, h: 34.0 } }
+
+pub fn Page.kind(p: Page, i: u64) -> term.specs.Kind { match p.rows[i] { .Spec(k) => term.specs.TABLE[k].kind, _ => .Text } }
+pub fn Page.is_font(p: Page, i: u64) -> bool { if p.rows[i] is .Spec(k) { term.specs.TABLE[k].key == "font_family" } else { false } }
+
+/// Where the value of row `i` is.
+pub fn Page.control(p: Page, i: u64) -> ui.Rect {
+    let r = p.row_rect(i)
+    let w: f32 = match p.rows[i] { .Spec(_) => match p.kind(i) { .Switch => 38.0, .Number { .. } => 84.0, _ => std.num.min(CONTROL, r.w * 0.45) }, .Color(_) => 110.0, _ => 130.0 }
+    let h: f32 = if p.rows[i] is .Spec(_) && p.kind(i) is .Switch { 22.0 } else { CONTROL_H }
+    let aside: f32 = if p.rows[i] is .Spec(_) && p.kind(i) is .Number { .. } { 34.0 } else { 0.0 }
+    ui.Rect { x: r.x + r.w - w - 14.0 - aside, y: r.y + (r.h - h) / 2.0, w, h }
+}
+pub fn Page.less(p: Page, i: u64) -> ui.Rect { let c = p.control(i); ui.Rect { x: c.x - 34.0, w: 30.0, ..c } }
+pub fn Page.more(p: Page, i: u64) -> ui.Rect { let c = p.control(i); ui.Rect { x: c.x + c.w + 4.0, w: 30.0, ..c } }
+pub fn Page.reset(p: Page, i: u64) -> ui.Rect { let c = if p.rows[i] is .Spec(_) && p.kind(i) is .Number { .. } { p.less(i) } else { p.control(i) }; ui.Rect { x: c.x - 30.0, y: c.y + (c.h - 22.0) / 2.0, w: 22.0, h: 22.0 } }
+
+/// Whether the file says something about row `i`.
+pub fn Page.is_own(p: Page, i: u64) -> bool {
+    match p.rows[i] {
+        .Spec(k) => { let s = term.specs.TABLE[k]; p.config.is_set(s.key) && p.config.text(s.key) != s.default }
+        .Color(k) => p.config.colors.contains(term.config.COLORS[k])
+        .Key(k) => { let first = term.commands.canonical(term.commands.TABLE[k].keys.split(" ")[0]) ?? ""; term.commands.keys_of(p.binds, term.commands.TABLE[k].id) != first }
+        _ => false
+    }
+}
+
+/// The value of row `i` as the page shows it.
+pub fn Page.value(p: Page, i: u64) -> str {
+    match p.rows[i] {
+        .Spec(k) => {
+            let s = term.specs.TABLE[k]
+            let v = p.config.text(s.key)
+            if s.kind is .Theme { for t in p.themes { if t.0 == v { return t.1.clone() } } }
+            if s.kind is .Choice { let words = s.words.split("|"); let names = s.names.split("|"); for n in 0..words.len() { if words[n] == v { return names[n].clone() } } }
+            v
+        }
+        .Color(k) => term.config.of_rgb(p.theme.get(k))
+        .Key(k) => term.commands.signs(term.commands.keys_of(p.binds, term.commands.TABLE[k].id))
+        _ => ""
+    }
+}
+
+pub fn List.shown(l: List) -> Vec<(str, str)> { let q = l.find.lower(); [(a.0.clone(), a.1.clone()) for a in l.all if q.is_empty() || a.1.lower().contains(q)] }
+pub fn List.has_find(l: List) -> bool { l.all.len() > 12 }
+
+pub fn Page.list_rect(p: Page, l: List) -> ui.Rect {
+    let c = p.control(l.row)
+    let h = std.num.clamp(l.shown().len().to_f32(), 1.0, LINES) * LINE + 10.0 + (if l.has_find() { LINE + 4.0 } else { 0.0 })
+    let y = c.y + c.h + 4.0
+    ui.Rect { x: c.x, y: if y + h > p.h - 8.0 { std.num.max(c.y - h - 4.0, 8.0) } else { y }, w: c.w, h }
+}
+
+fn Page.stop_at(p: Page, x: f32, y: f32) -> Option<Stop> {
+    if p.list is .Some(l) {
+        let r = p.list_rect(l)
+        let from = r.y + 5.0 + (if l.has_find() { LINE + 4.0 } else { 0.0 })
+        if !term.app.inside(r, x, y) || y < from || y >= r.y + r.h - 5.0 { return .None }
+        let i = ((y - from + l.top) / LINE).to_u64()
+        return if i < l.shown().len() { .Some(.Pick(i)) } else { .None }
+    }
+    if term.app.inside(p.search_rect(), x, y) { return .Some(.Search) }
+    if term.app.inside(p.file_rect(), x, y) { return .Some(.File) }
+    for i in 0..SECTIONS.len { if term.app.inside(p.section_rect(i), x, y) { return .Some(.Section(i)) } }
+    if y < HEAD { return .None }
+    for i in 0..p.rows.len() {
+        if p.rows[i] is .Group(_) || !term.app.inside(p.row_rect(i), x, y) { continue }
+        if term.app.inside(p.control(i), x, y) { return .Some(.Control(i)) }
+        if p.rows[i] is .Spec(_) && p.kind(i) is .Number { .. } { if term.app.inside(p.less(i), x, y) { return .Some(.Less(i)) }; if term.app.inside(p.more(i), x, y) { return .Some(.More(i)) } }
+        if p.is_own(i) && term.app.inside(p.reset(i), x, y) { return .Some(.Reset(i)) }
+    }
+    .None
+}
+
+fn Page.set(mut p: Page, i: u64, value: Option<str>) {
+    match p.rows[i] {
+        .Spec(k) => p.effects.push(.Set { part: "", key: term.specs.TABLE[k].key.clone(), value: if value is .Some(v) { .Some(if v.trim().is_empty() { "none" } else { v.trim().clone() }) } else { .None } })
+        .Color(k) => p.effects.push(.Set { part: "colors", key: term.config.COLORS[k].clone(), value: value.clone() })
+        _ => ()
+    }
+}
+
+/// What is typed in the field of a row is taken when it is left.
+fn Page.end_typing(mut p: Page, keep: bool) {
+    let s = std.mem.take(mut p.typing) ?? return
+    if !keep { return }
+    if s is .Control(i) {
+        let v = p.own.value.trim().clone()
+        if v == p.value(i) { return }
+        if p.rows[i] is .Color(_) { if term.config.hex(v) is .Some(c) { p.set(i, .Some(term.config.of_rgb(c))) } } else if p.kind(i) is .Number { .. } { if (try std.num.parse_f64(v)) is .Ok(_) { p.set(i, .Some(v)) } } else { p.set(i, .Some(v)) }
+    }
+}
+
+fn Page.type_in(mut p: Page, s: Stop, text: str) { p.typing = .Some(s); p.own = ui.TextField {}; p.own.set(text); p.own.select_all(); p.given = false }
+
+fn Page.press(mut p: Page, s: Stop) {
+    match s {
+        .Search => { p.typing = .Some(.Search); p.given = false }
+        .Section(i) => { p.section = i; p.query = ui.TextField {}; p.top = 0.0; p.fill() }
+        .File => p.effects.push(.Edit)
+        .Reset(i) => if p.rows[i] is .Key(k) { let id = term.commands.TABLE[k].id.clone(); p.effects.push(.Binds(term.commands.rebind(p.config, id, term.commands.canonical(term.commands.TABLE[k].keys.split(" ")[0]) ?? ""))) } else { p.set(i, .None) }
+        .Less(i) | .More(i) => if p.rows[i] is .Spec(k) { if term.specs.TABLE[k].kind is .Number { least, most, step } {
+            let now = std.num.parse_f64(p.config.text(term.specs.TABLE[k].key)) ?? least
+            p.set(i, .Some(term.config.shown(std.num.clamp(now + (if s is .Less(_) { -step } else { step }), least, most))))
+        } }
+        .Pick(n) => if std.mem.take(mut p.list) is .Some(l) { let all = l.shown(); if n < all.len() { p.set(l.row, .Some(all[n].0.clone())) } }
+        .Control(i) => match p.rows[i] {
+            .Key(_) => p.catching = .Some(i)
+            .Color(_) => p.type_in(s, p.value(i))
+            .Spec(k) => {
+                let spec = term.specs.TABLE[k]
+                match spec.kind {
+                    .Switch => p.set(i, .Some("${!p.config.is(spec.key)}"))
+                    .Choice => { let words = spec.words.split("|"); let names = spec.names.split("|"); p.show_list(i, [(words[n].clone(), names[n].clone()) for n in 0..words.len()]) }
+                    .Theme => p.show_list(i, [(t.0.clone(), t.1.clone()) for t in p.themes])
+                    _ => if p.is_font(i) && !p.fonts.is_empty() { p.show_list(i, [(f.clone(), f.clone()) for f in p.fonts]) } else { p.type_in(s, p.value(i)) }
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+fn Page.show_list(mut p: Page, row: u64, all: Vec<(str, str)>) {
+    let now = p.value(row)
+    let l = List { row, all: all.clone() }
+    for i in 0..l.all.len() { if l.all[i].1 == now { l.pick = i } }
+    l.top = std.num.max(l.pick.to_f32() - 4.0, 0.0) * LINE
+    l.keep()
+    p.list = .Some(move l)
+}
+
+fn List.keep(mut l: List) {
+    let n = l.shown().len().to_f32()
+    if n == 0.0 { l.top = 0.0; return }
+    let room = std.num.min(n, LINES) * LINE
+    let y = l.pick.to_f32() * LINE
+    l.top = std.num.clamp(std.num.clamp(l.top, std.num.max(y + LINE - room, 0.0), std.num.max(y, 0.0)), 0.0, std.num.max(n * LINE - room, 0.0))
+}
+
+pub fn Page.update(mut p: Page, move m: term.app.Msg) {
+    match move m {
+        .Info(i) => { p.focused = i.focused; if i.w > 0.0 { p.w = i.w; p.h = i.h } }
+        .Close => p.shut()
+        .Typed(change) => if p.typing is .Some(.Search) { let was = p.query.value.clone(); let _ = p.query.apply_change(change); if p.query.value != was { p.top = 0.0; p.fill() } } else { let _ = p.own.apply_change(change) }
+        .Pressed(key) => if key is .Escape { if p.typing is .Some(.Search) && !p.query.value.is_empty() { p.query = ui.TextField {}; p.fill() } else { p.end_typing(false) } } else { p.end_typing(true) }
+        .Run(id) => if id == "close_window" { p.shut() } else { p.effects.push(.Do(id)) }
+        .Input(ev) => p.take(ev)
+        .Tick => ()
+    }
+    p.top = std.num.clamp(p.top, 0.0, std.num.max(p.whole() - p.room().h, 0.0))
+}
+
+fn Page.shut(mut p: Page) { p.end_typing(true); p.open = false; p.list = .None; p.catching = .None }
+
+fn Page.take(mut p: Page, ev: ui.InputEvent) {
+    match ev.kind {
+        .Move => { p.hot = p.stop_at(ev.x, ev.y); if p.hot is .Some(.Pick(n)) { if std.mem.take(mut p.list) is .Some(l) { let l = move l; l.pick = n; p.list = .Some(move l) } } }
+        .Leave => p.hot = .None
+        .Wheel { dy, .. } => if std.mem.take(mut p.list) is .Some(l) { let l = move l; let n = l.shown().len().to_f32(); l.top = std.num.clamp(l.top + dy, 0.0, std.num.max((n - std.num.min(n, LINES)) * LINE, 0.0)); p.list = .Some(move l) } else { p.top += dy }
+        .Down { clicks, .. } => {
+            let s = p.stop_at(ev.x, ev.y)
+            if p.typing.is_some() && s != p.typing { p.end_typing(true) }
+            p.catching = .None
+            if s is .Some(at) { p.press(at) } else if p.list is .Some(l) { if !term.app.inside(p.list_rect(l), ev.x, ev.y) { p.list = .None } } else if ev.y < 38.0 { p.effects.push(if clicks == 2 { .Double } else { .Drag }) }
+        }
+        .Text { text } => if std.mem.take(mut p.list) is .Some(l) { let l = move l; if l.has_find() { l.find.push(text); l.pick = 0; l.top = 0.0 }; p.list = .Some(move l) }
+        .Key { key, .. } => p.on_key(key, ev.mods)
+        _ => ()
+    }
+}
+
+fn Page.on_key(mut p: Page, key: ui.KeyIn, m: ui.Mods) {
+    if p.catching is .Some(i) {
+        p.catching = .None
+        if key is .Escape && m == (ui.Mods {}) { return }
+        let .Key(k) = p.rows[i] else { return }
+        let keys = if key is .Backspace && m == (ui.Mods {}) { "" } else { term.commands.stroke(key, m) }
+        // A letter alone could never be typed again.
+        if !keys.is_empty() && !m.cmd && !m.ctrl && !m.opt && !(key is .F { .. }) { p.catching = .Some(i); return }
+        p.effects.push(.Binds(term.commands.rebind(p.config, term.commands.TABLE[k].id, keys)))
+        return
+    }
+    if std.mem.take(mut p.list) is .Some(l) {
+        let l = move l
+        let n = l.shown().len()
+        match key {
+            .Escape => return
+            .Enter => { let at = l.pick; p.list = .Some(move l); p.press(.Pick(at)); return }
+            .Up => if n > 0 { l.pick = (l.pick + n - 1) % n }
+            .Down => if n > 0 { l.pick = (l.pick + 1) % n }
+            .Backspace => { let k = l.find.len(); if k > 0 { l.find = l.find[0..l.find.floor_char_boundary(k - 1)].clone(); l.pick = 0 } }
+            .Space => if l.has_find() { l.find.push(" ") }
+            _ => ()
+        }
+        l.keep()
+        p.list = .Some(move l)
+        return
+    }
+    if key is .Escape || term.commands.stroke(key, m) == "cmd-w" { p.shut(); return }
+    if term.commands.stroke(key, m) == "cmd-f" { p.press(.Search); return }
+    if key is .Up { p.top -= 40.0 } else if key is .Down { p.top += 40.0 } else if key is .PageUp { p.top -= p.room().h } else if key is .PageDown { p.top += p.room().h }
+    if m.cmd { if term.commands.meant(p.binds, term.commands.stroke(key, m)) is .Some(id) { if id == "quit" || id == "new_window" { p.effects.push(.Do(id)) } } }
+}
+
+pub fn Page.cursor(p: Page) -> ui.PointerCursor { if p.typing.is_some() { .Default } else if p.hot is .Some(_) { .Pointer } else { .Default } }
+
+// ---- drawing ----
+
+pub fn draw(p: Page, mut v: ui.View<term.desk.Msg>) {
+    let c = term.view.paint(p.theme, p.config.is("chrome_contrast"))
+    let fill = ui.Box { h: .Fill }
+    v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.stack("rows", fill) { mut v =>
+            term.view.rect(mut v, 0.0, 0.0, p.w, p.h, c.ground)
+            for i in 0..p.rows.len() { let r = p.row_rect(i); if r.y + r.h > HEAD - 60.0 && r.y < p.h { row(p, i, r, c, mut v) } }
+            if p.rows.is_empty() { term.view.put(mut v, "No settings match \"${p.query.value}\"", p.room().x, HEAD + 20.0, 30.0, c.muted, term.view.label(13.0)) }
+        }
+        if p.typing is .Some(.Control(i)) { if i < p.rows.len() { field(p, "own", "", p.own, p.control(i), c, mut v) } }
+        v.stack("head", fill) { mut v =>
+            term.view.rect(mut v, SIDE, 0.0, p.w - SIDE, HEAD, c.ground)
+            let (name, _, about) = SECTIONS[p.section]
+            let sought = !p.query.value.trim().is_empty()
+            term.view.put(mut v, if sought { "Search" } else { name }, p.room().x, 24.0, 28.0, c.text, term.view.strong(20.0))
+            term.view.put(mut v, if sought { "Results for \"${p.query.value.trim()}\"" } else { about }, p.room().x, 50.0, 20.0, c.muted, term.view.label(12.5))
+            if p.top > 0.0 { term.view.rect(mut v, SIDE, HEAD - 1.0, p.w - SIDE, 1.0, c.line) }
+            term.view.rect(mut v, 0.0, 0.0, SIDE, p.h, c.raised)
+            term.view.rect(mut v, SIDE - 1.0, 0.0, 1.0, p.h, c.line)
+            for i in 0..SECTIONS.len {
+                let r = p.section_rect(i)
+                let on = i == p.section && !sought
+                if on || p.hot == .Some(.Section(i)) { term.view.rect(mut v, r.x, r.y, r.w, r.h, if on { c.active } else { c.hover }, 8.0) }
+                term.view.glyph(mut v, SECTIONS[i].1, r.x + 10.0, r.y, r.h, if on { c.text } else { c.muted }, 15.0)
+                term.view.put(mut v, SECTIONS[i].0, r.x + 36.0, r.y, r.h, if on { c.text } else { c.muted }, term.view.label(13.0))
+            }
+            let f = p.file_rect()
+            if p.hot is .Some(.File) { term.view.rect(mut v, f.x, f.y, f.w, f.h, c.hover, 8.0) }
+            term.view.glyph(mut v, 0xe0cc, f.x + 10.0, f.y, f.h, c.muted, 15.0)
+            term.view.put(mut v, "Open config file", f.x + 36.0, f.y, f.h, c.muted, term.view.label(13.0))
+            let s = p.search_rect()
+            term.view.frame(mut v, s, c.hover, if p.typing is .Some(.Search) { c.accent } else { c.line }, 8.0)
+            term.view.glyph(mut v, 0xe151, s.x + 10.0, s.y, s.h, c.muted, 13.0)
+            if !(p.typing is .Some(.Search)) { term.view.put(mut v, if p.query.value.is_empty() { "Search settings" } else { p.query.value.clone() }, s.x + 32.0, s.y, s.h, if p.query.value.is_empty() { c.faint } else { c.text }, term.view.label(12.5)) }
+            let room = p.room()
+            if p.whole() > room.h { let bar = std.num.max(room.h * room.h / p.whole(), 30.0); term.view.rect(mut v, p.w - 8.0, room.y + p.top / (p.whole() - room.h) * (room.h - bar), 4.0, bar, c.faint.with_alpha(0.5), 2.0) }
+        }
+        if p.typing is .Some(.Search) { let s = p.search_rect(); field(p, "search", "Search settings", p.query, ui.Rect { x: s.x + 26.0, w: s.w - 32.0, ..s }, c, mut v) }
+        if p.list is .Some(l) { v.stack("list", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v => list(p, l, c, mut v) } }
+    }
+    let typing = p.typing.is_some()
+    v.on_input() { move ev => match ev.kind {
+        .Down { .. } | .Up { .. } | .Move | .Leave | .Wheel { .. } => ui.Reply.Send(.In(WIN, .Input(move ev)))
+        .Key { .. } | .Text { .. } => if typing { .Pass } else { ui.Reply.Send(.In(WIN, .Input(move ev))) }
+        _ => .Pass
+    } }
+}
+
+fn field(p: Page, key: str, hint: str, f: ui.TextField, r: ui.Rect, c: term.view.Paint, mut v: ui.View<term.desk.Msg>) {
+    v.stack(key, ui.Box { h: .Fill }) { mut v =>
+        v.col("box", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { pad: ui.Insets { left: r.x, top: std.num.max(r.y, 0.0), right: 0.0, bottom: 0.0 } }) }) { mut v =>
+            v.text_field("field", hint, f, ui.FieldSpec { w: .Fixed { pt: r.w }, h: .Fixed { pt: r.h }, style: v.style(term.view.field(c, r.h, 12.5, f.value.is_empty())) }) { move x => .In(WIN, .Typed(move x)) }
+            for k in [ui.KeyIn.Enter, ui.KeyIn.Escape, ui.KeyIn.Tab] { v.on_key(k, ui.Mods {}, .In(WIN, .Pressed(k))) }
+            v.on_key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .In(WIN, .Run("close_window")))
+            v.on_key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .In(WIN, .Run("quit")))
+        }
+    }
+}
+
+/// The node with the keyboard.
+pub fn focus_id(p: Page) -> ui.Id { let root = ui.key("root"); match p.typing { .Some(.Search) => root.child("search").child("box").child("field"), .Some(_) => root.child("own").child("box").child("field"), .None => root } }
+
+fn row(p: Page, i: u64, r: ui.Rect, c: term.view.Paint, mut v: ui.View<term.desk.Msg>) {
+    if p.rows[i] is .Group(k) { term.view.put(mut v, term.specs.TABLE[k].group.upper(), r.x + 4.0, r.y + 16.0, 20.0, c.faint, term.view.strong(11.0)); return }
+    // The rows of a group are one tile.
+    let first = i == 0 || p.rows[i - 1] is .Group(_)
+    let last = i + 1 == p.rows.len() || p.rows[i + 1] is .Group(_)
+    term.view.rect(mut v, r.x, r.y, r.w, r.h, c.raised, if first || last { 10.0 } else { 0.0 })
+    if first && !last { term.view.rect(mut v, r.x, r.y + r.h - 12.0, r.w, 12.0, c.raised) }
+    if last && !first { term.view.rect(mut v, r.x, r.y, r.w, 12.0, c.raised) }
+    if !last { term.view.rect(mut v, r.x + 14.0, r.y + r.h - 1.0, r.w - 28.0, 1.0, c.line) }
+    let b = p.control(i)
+    let over = p.hot == .Some(.Control(i))
+    let own = p.is_own(i)
+    let end = p.reset(i).x - 10.0
+    match p.rows[i] {
+        .Spec(k) => {
+            let s = term.specs.TABLE[k]
+            term.view.put(mut v, term.view.fit(mut v, s.title, end - r.x - 14.0, term.view.label(13.0)), r.x + 14.0, r.y + 10.0, 20.0, c.text, term.view.label(13.0))
+            term.view.put(mut v, term.view.fit(mut v, s.about, end - r.x - 14.0, term.view.label(11.0)), r.x + 14.0, r.y + 29.0, 18.0, c.muted, term.view.label(11.0))
+        }
+        .Color(k) => {
+            term.view.frame(mut v, ui.Rect { x: r.x + 14.0, y: r.y + 12.0, w: 18.0, h: 18.0 }, term.themes.color(p.theme.get(k)), c.line, 5.0)
+            let name = term.config.COLORS[k].replace("_", " ")
+            term.view.put(mut v, "${name[0..1].upper()}${name[1..name.len()]}", r.x + 44.0, r.y, r.h, c.text, term.view.label(13.0))
+        }
+        .Key(k) => { term.view.glyph(mut v, term.commands.TABLE[k].icon, r.x + 14.0, r.y, r.h, c.muted); term.view.put(mut v, term.commands.TABLE[k].title, r.x + 40.0, r.y, r.h, c.text, term.view.label(13.0)) }
+        _ => ()
+    }
+    if own { let z = p.reset(i); if p.hot == .Some(.Reset(i)) { term.view.rect(mut v, z.x, z.y, z.w, z.h, c.active, 5.0) }; term.view.glyph(mut v, 0xe2a1, z.x + 4.5, z.y, z.h, c.muted, 13.0) }
+    let kind = p.kind(i)
+    if p.rows[i] is .Spec(_) && kind is .Switch {
+        let on = p.value(i) == "true"
+        term.view.rect(mut v, b.x, b.y, b.w, b.h, if on { c.accent } else if over { c.line } else { c.active }, 11.0)
+        term.view.rect(mut v, if on { b.x + b.w - 20.0 } else { b.x + 2.0 }, b.y + 2.0, 18.0, 18.0, if on { c.ground } else { c.muted }, 9.0)
+        return
+    }
+    let typing = p.typing == .Some(.Control(i))
+    let caught = p.catching == .Some(i)
+    term.view.frame(mut v, b, if over && !typing { c.active } else { c.hover }, if typing || caught { c.accent } else { c.line }, 7.0)
+    if p.rows[i] is .Spec(_) && kind is .Number { .. } {
+        for (z, s, icon) in [(p.less(i), Stop.Less(i), 0xe11cu32), (p.more(i), Stop.More(i), 0xe13d)] { term.view.frame(mut v, z, if p.hot == .Some(s) { c.active } else { c.hover }, c.line, 7.0); term.view.glyph(mut v, icon, z.x + 8.5, z.y, z.h, c.text, 13.0) }
+    }
+    if typing { return }
+    let said = if caught { "Press a key..." } else { p.value(i) }
+    let picks = p.rows[i] is .Spec(_) && (kind is .Choice | .Theme || p.is_font(i))
+    let text = term.view.fit(mut v, if said.is_empty() { "None" } else { said.clone() }, b.w - (if picks { 36.0 } else { 16.0 }), term.view.label(12.5))
+    let middle = p.rows[i] is .Key(_) || kind is .Number { .. }
+    term.view.put(mut v, text, if middle { b.x + (b.w - v.measure_text(text, term.view.label(12.5))) / 2.0 } else { b.x + 10.0 }, b.y, b.h, if said.is_empty() || caught { c.faint } else { c.text }, term.view.label(12.5))
+    if picks { term.view.glyph(mut v, 0xe06d, b.x + b.w - 22.0, b.y, b.h, c.muted, 13.0) }
+}
+
+fn list(p: Page, l: List, c: term.view.Paint, mut v: ui.View<term.desk.Msg>) {
+    let r = p.list_rect(l)
+    let all = l.shown()
+    let now = p.value(l.row)
+    term.view.rect(mut v, r.x - 1.0, r.y + 2.0, r.w + 2.0, r.h + 2.0, ui.Color.from_rgb(0x000000, 0.3), 9.0)
+    term.view.frame(mut v, r, c.ground, c.line, 8.0)
+    let head: f32 = if l.has_find() { LINE + 4.0 } else { 0.0 }
+    if l.has_find() {
+        term.view.glyph(mut v, 0xe151, r.x + 12.0, r.y + 3.0, LINE, c.muted, 12.0)
+        term.view.put(mut v, if l.find.is_empty() { "Type to search" } else { l.find.clone() }, r.x + 32.0, r.y + 3.0, LINE, if l.find.is_empty() { c.faint } else { c.text }, term.view.label(12.5))
+        term.view.rect(mut v, r.x + 1.0, r.y + LINE + 5.0, r.w - 2.0, 1.0, c.line)
+    }
+    term.view.inset(mut v, "lines", ui.Rect { x: r.x, y: r.y + 5.0 + head, w: r.w, h: r.h - 10.0 - head }) { mut v =>
+        if all.is_empty() { term.view.put(mut v, "Nothing found", 12.0, 0.0, LINE, c.muted, term.view.label(12.5)) }
+        for i in 0..all.len() {
+            let y = i.to_f32() * LINE - l.top
+            if y + LINE < 0.0 || y > r.h { continue }
+            if i == l.pick { term.view.rect(mut v, 5.0, y, r.w - 10.0, LINE, c.active, 5.0) }
+            term.view.put(mut v, term.view.fit(mut v, all[i].1, r.w - 44.0, term.view.label(12.5)), 12.0, y, LINE, c.text, term.view.label(12.5))
+            if all[i].1 == now { term.view.glyph(mut v, term.view.CHECK, r.w - 26.0, y, LINE, c.accent, 13.0) }
+        }
+    }
+}

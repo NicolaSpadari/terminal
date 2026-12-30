@@ -1,0 +1,568 @@
+/// One window: its tabs, their panes, and what is open over them. Nothing here touches the system: that is left as `Effect`s for the loop.
+namespace term.app
+
+/// The header, where the tabs are, and the room of the window's own buttons in it: they stand in its middle.
+pub const HEADER: f32 = 32.0
+pub const LIGHTS: f32 = 80.0
+/// The button for a new tab, always at the right end of the header.
+pub const PLUS: f32 = 24.0
+pub const TAB_H: f32 = 24.0
+const TAB_LEAST: f32 = 96.0
+pub const TAB_CLOSE: f32 = 22.0
+pub const LABEL: f32 = 12.0
+/// The least a press must move to drag.
+const PULL: f32 = 5.0
+const TOAST_NS: u64 = 2_600_000_000
+/// After what a program writes, when it is looked at once more: by then a command has started or ended.
+const SETTLE_NS: u64 = 250_000_000
+/// Between two pictures of what the shells write.
+const FRAME_NS: u64 = 16_000_000
+
+pub struct Pane {
+    pub id: u64
+    pub state: ui.terminal.PaneState
+    pub cwd: str = ""
+    /// The line of the program in front, when it isn't the shell.
+    pub line: str = ""
+    pub busy: bool = false
+    /// The title that programs gave.
+    pub said: str = ""
+    pub progress: vt.ProgressState = .Hidden
+    pub percent: u8 = 0
+    pub states: Vec<(str, vt.ProgramState)> = []
+    /// Typed once the shell is there.
+    pub run: str = ""
+    look_at: u64 = 0
+    wheel: f32 = 0.0
+    fit_w: f32 = 0.0
+    fit_h: f32 = 0.0
+}
+
+pub struct Tab { pub id: u64, pub panes: Vec<Pane> = [], pub grid: term.grid.Grid = term.grid.Grid {}, pub at: u64 = 0, pub zoomed: bool = false, pub name: str = "", pub pinned: bool = false }
+
+/// For the shells, see `term.shells`.
+pub enum ToShell { Start { id: u64, size: vt.GridSize, cwd: str }, Send { id: u64, bytes: std.bytes.Bytes }, Resize { id: u64, size: vt.GridSize, pixels: Option<vt.PixelSize> } }
+
+pub enum Effect { Copy(str), Paste, Answer(u64), Open(str), Window(str), Settings, Set { part: str, key: str, value: Option<str> }, Preview(Option<str>), Theme(str), Binds(Vec<str>), Do(str), Edit, Prettify, ImportColors, Quit, Restart, Minimize, Drag, Double, About, Layouts, Leave }
+
+@derive(Copy, Eq)
+pub enum Drag { Idle, Shell, Tab { from: (f32, f32), live: bool }, Split(u64) }
+
+/// `rule` is a line between two groups.
+pub struct Item { pub label: str = "", pub does: str = "", pub keys: str = "", pub off: bool = false, pub rule: bool = false }
+
+pub struct Menu { pub x: f32, pub y: f32, pub items: Vec<Item>, pub pick: Option<u64> = .None, pub link: str = "" }
+
+/// What is asked before it is done: `does` is a command, `id` what it is about.
+pub struct Ask { pub title: str, pub text: str, pub yes: str, pub does: str, pub id: u64 = 0, pub hot: Option<bool> = .None }
+
+/// The name being typed over a tab.
+pub struct Naming { pub id: u64, pub field: ui.TextField }
+
+/// What the pointer is on, in the header.
+@derive(Copy, Eq)
+pub enum Spot { None, Plus, Tab { at: u64, close: bool } }
+
+pub enum Msg { Input(ui.InputEvent), Info(ui.WindowInfo), Typed(ui.FieldChange), Pressed(ui.KeyIn), Run(str), Close, Tick }
+
+pub struct App {
+    pub win: u64
+    pub home: str = ""
+    pub w: f32 = 1280.0
+    pub h: f32 = 820.0
+    /// Where it stood on the screen, counted from below; without a width it was never seen.
+    pub want: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    pub full: bool = false
+    pub focused: bool = true
+    pub config: term.config.Config = term.config.Config {}
+    pub binds: Vec<term.commands.Bind> = []
+    pub theme: term.themes.Theme
+    /// The size of a cell at 100 points, and the widths of the small letters: the loop measures them.
+    pub cell: f32 = 60.0
+    pub small: Vec<f32> = []
+    pub measured: bool = false
+    pub grow: f32 = 0.0
+    pub tabs: Vec<Tab> = []
+    pub at: u64 = 0
+    pub scroll: f32 = 0.0
+    follow: bool = true
+    pub drag: Drag = .Idle
+    pub goal: Option<u64> = .None
+    pub hot: Spot = .None
+    pub edge: Option<u64> = .None
+    pub px: f32 = -1.0
+    pub py: f32 = -1.0
+    pub cmd_since: u64 = 0
+    pub menu: Option<Menu> = .None
+    pub ask: Option<Ask> = .None
+    pub naming: Option<Naming> = .None
+    pub palette: term.palette.Palette = term.palette.Palette {}
+    pub toasts: Vec<(str, u64)> = []
+    pub effects: Vec<Effect> = []
+    pub asks: Vec<ToShell> = []
+    /// Closed here: their shells and images are still to go.
+    pub gone: Vec<Pane> = []
+    pub stuck: bool = false
+    pub writing: bool = false
+    pub closing: bool = false
+    pub now: u64 = 0
+    drawn: u64 = 0
+    last: u64 = 0
+    pub shown_cursor: ui.PointerCursor = .Default
+    /// The saved layouts, all windows share them; `layout` is the one in use.
+    pub layouts: Vec<term.layouts.Layout> = []
+    pub layout: str = ""
+    /// Its place on the screen is to be read again.
+    pub look: bool = false
+    /// The lines that show now, their color last.
+    pub barred: Vec<f32> = []
+    /// The caret that shows now, see `App.caret`.
+    pub careted: Option<Caret> = .None
+}
+
+pub fn inside(r: ui.Rect, x: f32, y: f32) -> bool { x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h }
+
+fn App.next_id(mut a: App) -> u64 { a.last += 1; a.win * 1_000_000 + a.last }
+
+/// New settings, for the shells there are too.
+pub fn App.set_config(mut a: App, move c: term.config.Config, binds: Vec<term.commands.Bind>) {
+    let style = a.config.text("cursor_style")
+    a.config = move c
+    a.binds = binds.clone()
+    a.follow = true
+    let code = a.cursor_code()
+    let none: Vec<ui.terminal.PaneAction> = []
+    for i in 0..a.tabs.len() { for p in 0..a.tabs[i].panes.len() {
+        if a.config.text("cursor_style") != style { a.tabs[i].panes[p].state.feed(std.bytes.of_str(code), a.now, mut none) }
+        a.dress(mut a.tabs[i].panes[p].state)
+    } }
+}
+
+pub fn App.set_theme(mut a: App, t: term.themes.Theme) {
+    a.theme = t.clone()
+    for i in 0..a.tabs.len() { for p in 0..a.tabs[i].panes.len() { a.dress(mut a.tabs[i].panes[p].state) } }
+}
+
+// ---- where things are ----
+
+/// The tabs, by their place in `tabs`: pinned ones first.
+pub fn App.shown(a: App) -> Vec<u64> {
+    let out: Vec<u64> = [i for i in 0..a.tabs.len() if a.tabs[i].pinned]
+    for i in 0..a.tabs.len() { if !a.tabs[i].pinned { out.push(i) } }
+    out
+}
+
+/// Whether there are tabs to see: one alone is only a title. The header and its button are always there.
+pub fn App.has_strip(a: App) -> bool { a.tabs.len() > 1 }
+fn App.left(a: App) -> f32 { if a.full { 8.0 } else { LIGHTS } }
+pub fn App.plus(a: App) -> ui.Rect { ui.Rect { x: a.w - PLUS - 8.0, y: (HEADER - PLUS) / 2.0, w: PLUS, h: PLUS } }
+
+/// The room of the tabs in the header.
+pub fn App.strip(a: App) -> ui.Rect {
+    let x = a.left()
+    ui.Rect { x, y: (HEADER - TAB_H) / 2.0, w: std.num.max(a.plus().x - 6.0 - x, 0.0), h: TAB_H }
+}
+
+/// The room of the shells.
+pub fn App.area(a: App) -> ui.Rect { ui.Rect { x: 0.0, y: HEADER, w: a.w, h: std.num.max(a.h - HEADER, 0.0) } }
+
+pub fn App.pane_rect(a: App, p: u64) -> ui.Rect {
+    let r = a.area()
+    if a.tabs[a.at].zoomed { return if p == a.tabs[a.at].at { r } else { ui.Rect { w: 0.0, h: 0.0, ..r } } }
+    a.tabs[a.at].grid.rect(r, p) ?? r
+}
+
+pub fn App.edges(a: App) -> Vec<term.grid.Edge> {
+    let out: Vec<term.grid.Edge> = []
+    if !a.tabs.is_empty() && !a.tabs[a.at].zoomed { a.tabs[a.at].grid.edges(a.area(), mut out) }
+    out
+}
+
+fn App.pane_at(a: App, x: f32, y: f32) -> Option<u64> {
+    if a.tabs.is_empty() { return .None }
+    for p in 0..a.tabs[a.at].panes.len() { if inside(a.pane_rect(p), x, y) { return .Some(p) } }
+    .None
+}
+
+/// The width of a short text in the letters of the tabs.
+pub fn App.wide(a: App, s: str) -> f32 {
+    let w: f32 = 0.0
+    for c in s.chars() { let k = std.text.Char(c).to_u64(); w += if k >= 32 && k - 32 < a.small.len() { a.small[k - 32] } else { LABEL } }
+    w
+}
+
+/// Where the tabs are, in the order they are seen, each with its place in `tabs`: all as wide, and together as the strip while they fit.
+pub fn App.tab_rects(a: App) -> Vec<(u64, ui.Rect)> {
+    if !a.has_strip() { return [] }
+    let all = a.shown()
+    let s = a.strip()
+    let w = std.num.max(s.w / all.len().to_f32(), TAB_LEAST)
+    [(all[k], ui.Rect { x: s.x - a.scroll + w * k.to_f32(), y: s.y, w, h: s.h }) for k in 0..all.len()]
+}
+
+/// Keeps the scroll within the tabs, and the shown tab in sight when it was just chosen.
+fn App.fit_strip(mut a: App) {
+    let all = a.tab_rects()
+    if all.is_empty() { a.scroll = 0.0; return }
+    let s = a.strip()
+    if std.mem.replace(mut a.follow, false) { for (i, r) in all { if i == a.at { if r.x < s.x { a.scroll -= s.x - r.x } else if r.x + r.w > s.x + s.w { a.scroll += r.x + r.w - s.x - s.w } } } }
+    a.scroll = std.num.clamp(a.scroll, 0.0, std.num.max(all[0].1.w * all.len().to_f32() - s.w, 0.0))
+}
+
+// ---- titles ----
+
+pub fn home_short(path: str, home: str) -> str { if !home.is_empty() && path == home { "~" } else if !home.is_empty() && path.starts_with("$home/") { "~${path[home.len()..path.len()]}" } else { path.clone() } }
+
+/// `user@host:~/x` as `~/x`. What isn't a folder stays as it is.
+pub fn brief(title: str) -> str {
+    let cut = title.find(":") ?? return title.clone()
+    let (head, tail) = (title[0..cut].clone(), title[cut + 1..title.len()].clone())
+    if head.contains("@") && (tail.starts_with("/") || tail.starts_with("~")) { tail } else { title.clone() }
+}
+
+/// A line of a program as a title, without the folder of the program. A script is called by its name: `node /opt/bin/eslint .` is `eslint .`.
+fn short_line(line: str) -> str {
+    let cut = line.find(" ") ?? line.len()
+    let own = line[0..cut].clone()
+    let name = std.path.file_name(own) ?? own.clone()
+    let rest = line[cut..line.len()].trim().clone()
+    if rest.starts_with("/") { for runs in ["sh", "bash", "zsh", "node", "bun", "python", "python3", "ruby", "perl"] { if name == runs { return short_line(rest) } } }
+    "$name${line[cut..line.len()]}"
+}
+
+/// The name given by hand, else what the program says, else the program itself or the folder.
+pub fn App.title_of(a: App, i: u64) -> str {
+    let t = a.tabs[i]
+    let p = t.panes[t.at]
+    for s in [t.name.clone(), brief(p.said), if p.busy { short_line(p.line) } else { home_short(p.cwd, a.home) }] { if !s.trim().is_empty() { return s.trim().clone() } }
+    "Terminal"
+}
+
+pub fn App.window_title(a: App) -> str { if a.tabs.is_empty() { "Terminal" } else { a.title_of(a.at) } }
+
+// ---- tabs and panes ----
+
+pub fn App.font_size(a: App) -> f32 { std.num.clamp(a.config.num("font_size") + a.grow, 8.0, 40.0) }
+
+pub fn App.metrics(a: App) -> ui.terminal.CellMetrics {
+    let size = a.font_size()
+    let h = std.num.max(std.f32.round(size * a.config.num("line_height") * 2.0) / 2.0, 1.0)
+    // The letters stand in the middle of their line.
+    let over = (h - size * 1.2) / 2.0
+    ui.terminal.CellMetrics { cell_w: a.cell * size / 100.0, cell_h: h, ascent: over + size * 0.95, descent: over + size * 0.25, pad_x: a.config.num("padding_x"), pad_y: a.config.num("padding_y"), scale_factor: 2.0 }
+}
+
+/// What asks for the cursor of the settings, for the widget.
+fn App.cursor_code(a: App) -> str { if a.config.text("cursor_style") == "block" { "\x1b[1 q" } else { "\x1b[5 q" } }
+
+fn App.dress(a: App, mut s: ui.terminal.PaneState) {
+    let light = a.theme.is_light()
+    s.set_custom_theme(a.theme.cells(), if light { .Light } else { .Dark })
+    s.cursor_blink_enabled = a.config.is("cursor_blink")
+    s.copy_on_select = a.config.is("copy_on_select")
+    s.bg_alpha = a.config.num("background_opacity")
+    s.dirty = true
+}
+
+fn App.make_pane(mut a: App, cwd: str, text: str = "") -> Pane {
+    let id = a.next_id()
+    let m = a.metrics()
+    let r = a.area()
+    let size = m.grid_for(r.w, r.h)
+    let s = ui.terminal.PaneState.with_scrollback(size.rows, size.cols, .Dark, a.config.num("scrollback_history").to_u64(), .MacOs)
+    s.mono_face = term.view.FACE_CODE
+    s.bold_face = term.view.FACE_BOLD
+    s.italic_face = term.view.FACE_CODE
+    s.bold_italic_face = term.view.FACE_BOLD
+    s.set_metrics(m, a.font_size())
+    a.dress(mut s)
+    s.restore_metadata("", cwd)
+    let none: Vec<ui.terminal.PaneAction> = []
+    if !text.is_empty() { s.feed(std.bytes.of_str("${text.replace("\n", "\r\n")}\r\n"), a.now, mut none) }
+    s.feed(std.bytes.of_str(a.cursor_code()), a.now, mut none)
+    a.asks.push(.Start { id, size, cwd: cwd.clone() })
+    Pane { id, state: move s, cwd: cwd.clone() }
+}
+
+/// Where a new shell starts: the folder of the settings, else that of the shell in front.
+fn App.new_cwd(a: App) -> str {
+    let set = a.config.text("working_dir")
+    if !set.is_empty() { return set }
+    if a.tabs.is_empty() { "" } else { let t = a.tabs[a.at]; t.panes[t.at].cwd.clone() }
+}
+
+pub fn App.new_tab(mut a: App, cwd: Option<str> = .None, run: str = "", name: str = "") {
+    let dir = cwd ?? a.new_cwd()
+    let p = a.make_pane(dir)
+    p.run = run.clone()
+    let t = Tab { id: a.next_id(), name: name.clone() }
+    t.panes.push(move p)
+    a.tabs.push(move t)
+    a.show(a.tabs.len() - 1)
+}
+
+pub fn App.show(mut a: App, i: u64) {
+    if i >= a.tabs.len() { return }
+    a.at = i
+    a.follow = true
+    a.tabs[i].panes[a.tabs[i].at].state.dirty = true
+}
+
+fn App.split(mut a: App, side: term.grid.Side) {
+    if a.tabs.is_empty() { return }
+    let own = a.tabs[a.at].at
+    let set = a.config.text("working_dir")
+    let p = a.make_pane(if set.is_empty() { a.tabs[a.at].panes[own].cwd.clone() } else { set })
+    let new = a.tabs[a.at].panes.len()
+    a.tabs[a.at].zoomed = false
+    let _ = a.tabs[a.at].grid.split(own, side, new)
+    a.tabs[a.at].panes.push(move p)
+    a.tabs[a.at].at = new
+}
+
+fn App.place(a: App, pane: u64) -> Option<(u64, u64)> {
+    for i in 0..a.tabs.len() { for p in 0..a.tabs[i].panes.len() { if a.tabs[i].panes[p].id == pane { return .Some((i, p)) } } }
+    .None
+}
+
+fn App.drop_pane(mut a: App, i: u64, p: u64) {
+    if a.tabs[i].panes.len() == 1 { a.drop_tab(i); return }
+    if a.tabs[i].panes.try_remove(p) is .Some(x) { a.gone.push(move x) }
+    a.tabs[i].grid.remove(p)
+    a.tabs[i].zoomed = false
+    if a.tabs[i].at > p || a.tabs[i].at == a.tabs[i].panes.len() { a.tabs[i].at -= 1 }
+    if a.drag is .Shell | .Split(_) { a.drag = .Idle }
+}
+
+fn App.drop_tab(mut a: App, i: u64) {
+    let all = a.shown()
+    let k = all.view_of().find_index({ x => x == i })
+    // The one after it, else the one before.
+    let next: Option<u64> = if a.at != i { .Some(a.at) } else if k is .Some(n) { if n + 1 < all.len() { .Some(all[n + 1]) } else if n > 0 { .Some(all[n - 1]) } else { .None } } else { .None }
+    let id: Option<u64> = if next is .Some(n) { .Some(a.tabs[n].id) } else { .None }
+    if a.tabs.try_remove(i) is .Some(t) { let t = move t; for p in move std.mem.take(mut t.panes) { a.gone.push(move p) } }
+    a.hot = .None
+    a.drag = .Idle
+    a.naming = .None
+    if a.tabs.is_empty() { a.at = 0; a.closing = true; return }
+    a.show(a.tabs.view_of().find_index({ t => id == .Some(t.id) }) ?? 0)
+}
+
+/// Asks first when something is running there and the settings want it.
+fn App.want_close(mut a: App, i: u64, pane: Option<u64>) {
+    if i >= a.tabs.len() { return }
+    if a.tabs[i].pinned && (pane.is_none() || a.tabs[i].panes.len() == 1) { a.toast("Pinned tabs must be unpinned before closing"); return }
+    let busy = false
+    for p in 0..a.tabs[i].panes.len() { if (pane ?? p) == p { busy = busy || a.tabs[i].panes[p].busy } }
+    let whole = pane.is_none() || a.tabs[i].panes.len() == 1
+    if busy && a.config.is("warn_on_quit_with_running_process") {
+        let p = a.tabs[i].panes[pane ?? a.tabs[i].at]
+        a.ask = .Some(Ask { title: if whole { "Close Tab?" } else { "Close Pane?" }, text: "It is running ${short_line(p.line)}. Close it anyway?", yes: if whole { "Close Tab" } else { "Close Pane" }, does: if whole { "close_tab" } else { "close_pane" }, id: if whole { a.tabs[i].id } else { p.id } })
+        return
+    }
+    if whole { a.drop_tab(i) } else { a.drop_pane(i, pane ?? 0) }
+}
+
+/// How many programs run in this window.
+pub fn App.running(a: App) -> u64 { let n: u64 = 0; for t in a.tabs { for p in t.panes { if p.busy { n += 1 } } }; n }
+
+fn App.move_tab(mut a: App, to: u64) {
+    let all = a.shown()
+    let k = all.view_of().find_index({ i => i == a.at }) ?? return
+    if to >= all.len() || to == k || a.tabs[all[to]].pinned != a.tabs[a.at].pinned { return }
+    let from = a.at
+    let goal = all[to]
+    if a.tabs.try_remove(from) is .Some(t) { let _ = try a.tabs.insert(goal, move t) }
+    a.at = goal
+    a.follow = true
+}
+
+fn App.step(mut a: App, by: i64, around: bool) {
+    let all = a.shown()
+    let n = all.len().to_i64()
+    if n == 0 { return }
+    let k = (all.view_of().find_index({ i => i == a.at }) ?? 0).to_i64() + by
+    if !around && (k < 0 || k >= n) { return }
+    a.show(all[((k + n) % n).to_u64()])
+}
+
+/// The pane beside the one in front.
+fn App.beside(a: App, side: term.grid.Side) -> Option<u64> {
+    let t = a.tabs[a.at]
+    let r = t.grid.rect(a.area(), t.at)?
+    let best: Option<(f32, u64)> = .None
+    for p in 0..t.panes.len() {
+        if p == t.at { continue }
+        let q = t.grid.rect(a.area(), p) ?? continue
+        let (ahead, off, over) = match side {
+            .Left => (r.x - q.x - q.w, std.f32.abs(q.y - r.y), q.y < r.y + r.h && q.y + q.h > r.y)
+            .Right => (q.x - r.x - r.w, std.f32.abs(q.y - r.y), q.y < r.y + r.h && q.y + q.h > r.y)
+            .Up => (r.y - q.y - q.h, std.f32.abs(q.x - r.x), q.x < r.x + r.w && q.x + q.w > r.x)
+            .Down => (q.y - r.y - r.h, std.f32.abs(q.x - r.x), q.x < r.x + r.w && q.x + q.w > r.x)
+        }
+        if ahead < -1.0 || !over { continue }
+        let far = ahead * 10.0 + off
+        if best is .Some((d, _)) { if d <= far { continue } }
+        best = .Some((far, p))
+    }
+    let (_, p) = best?
+    .Some(p)
+}
+
+/// Moves the line at a side of the pane in front.
+fn App.resize(mut a: App, side: term.grid.Side) {
+    let t = a.tabs[a.at]
+    let r = t.grid.rect(a.area(), t.at) ?? return
+    let edges = a.edges()
+    let level = side is .Up || side is .Down
+    let step: f32 = 30.0
+    let pick: Option<(u64, f32)> = .None
+    // The line on that side, else the one across from it.
+    for far in [true, false] { if pick.is_none() { for n in 0..edges.len() {
+        let e = edges[n]
+        if e.down != level { continue }
+        let at = if level { e.at.y } else { e.at.x }
+        let touches = if level { e.at.x < r.x + r.w && e.at.x + e.at.w > r.x } else { e.at.y < r.y + r.h && e.at.y + e.at.h > r.y }
+        let own = if level { if far { r.y + r.h } else { r.y } } else { if far { r.x + r.w } else { r.x } }
+        if touches && std.f32.abs(at - own) < 2.0 { pick = .Some((n, at)) }
+    } } }
+    let (n, at) = pick ?? return
+    let to = at + (if side is .Left || side is .Up { -step } else { step })
+    let _ = a.tabs[a.at].grid.pull(a.area(), n, .Some((to, to)))
+}
+
+pub fn App.toast(mut a: App, s: str) { a.toasts.retain { t => t.0 != s }; a.toasts.push((s.clone(), std.perf.now_ns() + TOAST_NS)) }
+
+fn App.name_now(mut a: App, id: u64, was: str) {
+    let field = ui.TextField {}
+    field.set(was)
+    field.select_all()
+    a.naming = .Some(Naming { id, field: move field })
+}
+
+fn App.end_naming(mut a: App, keep: bool) {
+    let n = std.mem.take(mut a.naming) ?? return
+    if !keep { return }
+    let s = n.field.value.trim().clone()
+    for t in mut a.tabs { if t.id == n.id { t.name = s.clone() } }
+}
+
+// ---- commands ----
+
+pub fn App.run(mut a: App, id: str) {
+    a.menu = .None
+    if id.starts_with("task:") { a.run_task(id[5..id.len()].clone()); return }
+    if id.starts_with("switch_to_tab_") { let k = std.num.parse_u64(id[14..id.len()]) ?? 1; let all = a.shown(); if k <= all.len() { a.show(all[k - 1]) }; return }
+    let empty = a.tabs.is_empty()
+    match id {
+        "new_tab" => a.new_tab()
+        "new_window" => a.effects.push(.Window(a.new_cwd()))
+        "quit" => a.effects.push(.Quit)
+        "restart_app" => a.effects.push(.Restart)
+        "open_settings" => a.effects.push(.Settings)
+        "open_config" => a.effects.push(.Edit)
+        "prettify_config" => a.effects.push(.Prettify)
+        "import_colors" => a.effects.push(.ImportColors)
+        "app_info" => a.effects.push(.About)
+        "minimize_window" => a.effects.push(.Minimize)
+        "close_window" => a.leave()
+        "zoom_in" => a.zoom(1.0)
+        "zoom_out" => a.zoom(-1.0)
+        "zoom_reset" => a.grow = 0.0
+        "toggle_command_palette" => if a.palette.open { a.close_palette() } else { a.open_palette(.Commands) }
+        "switch_theme" => a.open_palette(.Themes)
+        "manage_saved_layouts" => a.open_palette(.Layouts)
+        "run_task" => a.open_palette(.Tasks)
+        _ => if !empty { a.on_tab(id) }
+    }
+}
+
+fn App.on_tab(mut a: App, id: str) {
+    let i = a.at
+    let p = a.tabs[i].at
+    if id.starts_with("focus_pane_") { { let k = std.num.parse_u64(id[11..id.len()]) ?? 0; if k > 0 { if k <= a.tabs[i].panes.len() { let order: Vec<u64> = []; a.tabs[i].grid.panes(mut order); a.focus_pane(order[k - 1]) }; return } } }
+    match id {
+        "close_tab" => a.want_close(i, .None)
+        "close_pane" | "close_pane_or_tab" => a.want_close(i, .Some(p))
+        "close_other_tabs" => { let own = a.tabs[i].id; let k: u64 = a.tabs.len(); while k > 0 { k -= 1; if k < a.tabs.len() && a.tabs[k].id != own && !a.tabs[k].pinned { a.drop_tab(k) } } }
+        "duplicate_tab" => a.new_tab(.Some(a.tabs[i].panes[p].cwd.clone()))
+        "pin_tab" => { a.tabs[i].pinned = !a.tabs[i].pinned; a.follow = true }
+        "rename_tab" => a.name_now(a.tabs[i].id, a.title_of(i))
+        "split_pane_vertical" => a.split(.Right)
+        "split_pane_horizontal" => a.split(.Down)
+        "move_tab_left" => { let k = a.shown().view_of().find_index({ x => x == i }) ?? 0; if k > 0 { a.move_tab(k - 1) } }
+        "move_tab_right" => { let k = a.shown().view_of().find_index({ x => x == i }) ?? 0; a.move_tab(k + 1) }
+        "switch_tab_left" => a.step(-1, false)
+        "switch_tab_right" => a.step(1, false)
+        "cycle_tabs" => a.step(1, true)
+        "focus_pane_next" | "focus_pane_previous" => {
+            let order: Vec<u64> = []
+            a.tabs[i].grid.panes(mut order)
+            let k = order.view_of().find_index({ x => x == p }) ?? 0
+            a.focus_pane(order[(k + (if id == "focus_pane_next" { 1 } else { order.len() - 1 })) % order.len()])
+        }
+        "focus_pane_left" => if a.beside(.Left) is .Some(q) { a.focus_pane(q) }
+        "focus_pane_right" => if a.beside(.Right) is .Some(q) { a.focus_pane(q) }
+        "focus_pane_up" => if a.beside(.Up) is .Some(q) { a.focus_pane(q) }
+        "focus_pane_down" => if a.beside(.Down) is .Some(q) { a.focus_pane(q) }
+        "resize_pane_left" => a.resize(.Left)
+        "resize_pane_right" => a.resize(.Right)
+        "resize_pane_up" => a.resize(.Up)
+        "resize_pane_down" => a.resize(.Down)
+        "toggle_pane_zoom" => if a.tabs[i].panes.len() > 1 { a.tabs[i].zoomed = !a.tabs[i].zoomed }
+        "copy" => a.tell(.Copy)
+        "paste" => a.effects.push(.Paste)
+        "select_all" => a.select_all()
+        "clear_screen" => { a.tabs[i].panes[p].state.clear_scrollback(); a.tell(.Commit { text: "\x0c", composed: true }) }
+        "clear_scrollback" => { a.tabs[i].panes[p].state.clear_scrollback(); a.tabs[i].panes[p].state.dirty = true }
+        "open_search" => a.tell(.OpenFind)
+        "close_search" => a.tell(.CloseOverlay)
+        "search_next" => a.tabs[i].panes[p].state.find_next(1)
+        "search_previous" => a.tabs[i].panes[p].state.find_next(-1)
+        "toggle_search_case_sensitive" => a.tabs[i].panes[p].state.toggle_find_case()
+        _ => ()
+    }
+}
+
+fn App.focus_pane(mut a: App, p: u64) { a.tabs[a.at].at = p; a.tabs[a.at].zoomed = false }
+
+fn App.zoom(mut a: App, by: f32) { let own = a.config.num("font_size"); a.grow = std.num.clamp(own + a.grow + by, 8.0, 40.0) - own }
+
+fn App.select_all(mut a: App) {
+    let i = a.at
+    let p = a.tabs[i].at
+    let t = a.tabs[i].panes[p].state.term
+    let last = vt.AbsPoint.new(std.num.max(t.total_rows(), 1) - 1, std.num.max(t.cols(), 1) - 1)
+    a.tabs[i].panes[p].state.term.set_selection(vt.Selection { anchor: vt.AbsPoint.new(0, 0), focus: last, kind: .Char })
+    a.redraw(i, p)
+}
+
+fn App.redraw(mut a: App, i: u64, p: u64) {
+    a.tabs[i].panes[p].state.snap_dirty = true
+    a.tabs[i].panes[p].state.flush_snapshot()
+    a.tabs[i].panes[p].state.dirty = true
+}
+
+fn App.run_task(mut a: App, name: str) { for t in a.config.tasks.clone() { if t.name == name { a.new_tab(if t.dir.is_empty() { .None } else { .Some(t.dir.clone()) }, t.command, t.name); return } } }
+
+/// The window is to be closed.
+pub fn App.leave(mut a: App) {
+    let n = a.running()
+    if n > 0 && a.config.is("warn_on_quit_with_running_process") { a.ask = .Some(Ask { title: "Close Window?", text: "${if n == 1 { "A program is" } else { "$n programs are" }} still running. Close this window anyway?", yes: "Close Window", does: "leave" }); return }
+    a.closing = true
+}
+
+/// The answer to what was asked.
+pub fn App.answer(mut a: App, yes: bool) {
+    let q = std.mem.take(mut a.ask) ?? return
+    if q.does == "clipboard" { if yes { a.effects.push(.Answer(q.id)) }; return }
+    if !yes { return }
+    match q.does {
+        "close_tab" => if a.tabs.view_of().find_index({ t => t.id == q.id }) is .Some(i) { a.drop_tab(i) }
+        "close_pane" => if a.place(q.id) is .Some((i, p)) { a.drop_pane(i, p) }
+        "leave" => a.closing = true
+        "quit" => a.effects.push(.Leave)
+        "delete_layout" => { let name = a.palette.about.clone(); a.layouts.retain { l => l.name != name }; if a.layout == name { a.layout = "" }; a.effects.push(.Layouts) }
+        _ => ()
+    }
+}

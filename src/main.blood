@@ -1,0 +1,406 @@
+namespace term
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, term.desk.System, std.os.Libc, std.sys.ProcSys, std.sys.Threads.Live, pty.PtySys, term.shells.Whereabouts } { run() }
+}
+
+/// The one of `package.blood`: a test compares them.
+pub const VERSION: str = "1.0.0"
+/// The version of Blood it is built with: the `toolchain` of `package.blood`.
+pub const BLOOD: str = "0.0.27"
+
+/// Where things are: the app's own files, the settings, what is remembered. The last two are empty while it is being tried out.
+struct Places { home: str, config: str, state: str }
+
+priv fn read(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => "", Malformed { .. } => "" } }
+
+/// Written whole or not at all.
+priv fn write(path: str, text: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+        std.os.save_atomic(path, std.bytes.of_str(text))?
+        true
+    } catch { std.sys.IoError { .. } => false, NotFound { .. } => false, std.os.Errno { .. } => false }
+}
+
+priv fn Places.file(p: Places) -> str { "${p.config}/config.txt" }
+
+priv fn themes(p: Places) -> Vec<term.themes.Theme> needs { std.sys.Fs } {
+    let all = term.themes.read(read("${p.home}/assets/themes/themes.tsv"))
+    if p.config.is_empty() { return all }
+    for f in std.sys.Fs.list("${p.config}/themes") catch { std.sys.IoError { .. } => [] } {
+        if !f.name.ends_with(".json") { continue }
+        let id = term.config.theme_id(f.name[0..f.name.len() - 5])
+        if term.themes.of_json(id, read("${p.config}/themes/${f.name}")) is .Some(t) { all.retain { x => x.id != id }; all.push(t) }
+    }
+    all
+}
+
+/// Reads the settings and gives them to every window.
+priv fn configure(mut d: term.desk.Desk, p: Places, text: str) needs { term.desk.System } {
+    d.config = term.config.read(text)
+    let notes: Vec<str> = []
+    d.binds = term.commands.binds(d.config, mut notes)
+    for n in d.config.notes { notes.push("config.txt, line ${n.line}: ${n.text}") }
+    let clear = (d.config.num("background_opacity")) < 1.0
+    term.desk.System.backdrop(clear, d.config.is("background_blur"))
+    term.desk.menus(d.binds)
+    let names: Vec<(str, str)> = [(t.id.clone(), t.name.clone()) for t in d.themes]
+    d.page.themes = names.clone()
+    d.page.config = term.config.read(text)
+    d.page.binds = d.binds.clone()
+    for a in mut d.apps {
+        a.palette.themes = names.clone()
+        a.set_config(term.config.read(text), d.binds)
+        for n in notes { a.toast(n) }
+    }
+    repaint(mut d)
+}
+
+priv fn repaint(mut d: term.desk.Desk) {
+    let t = term.themes.chosen(d.themes, d.config, d.dark)
+    d.page.theme = t.clone()
+    for a in mut d.apps { a.set_theme(t) }
+}
+
+priv fn fonts(d: term.desk.Desk, p: Places, mut r: ui.app.Runner<u64, term.desk.Msg>) needs { ui.WindowHost } {
+    let name = d.config.text("font_family")
+    r.font(term.view.FACE_CODE, name)
+    r.font(term.view.FACE_BOLD, name, 3)
+    r.font(term.view.FACE_ICONS, "${p.home}/assets/icons/lucide.ttf")
+}
+
+priv fn open_window(mut d: term.desk.Desk, p: Places, cwd: str, frame: Option<term.layouts.Frame>) {
+    d.last += 1
+    let a = term.app.App { win: d.last, home: d.home.clone(), theme: term.themes.chosen(d.themes, d.config, d.dark), w: d.config.num("window_width"), h: d.config.num("window_height") }
+    a.palette.themes = [(t.id.clone(), t.name.clone()) for t in d.themes]
+    if !d.apps.is_empty() { let o = d.apps[d.at_front()]; a.layouts = o.layouts.clone(); a.w = o.w; a.h = o.h }
+    a.now = std.perf.now_ns()
+    a.config = term.config.read(d.text)
+    a.binds = d.binds.clone()
+    if frame is .Some(f) {
+        if f.w > 100.0 && f.h > 100.0 { a.w = f.w.to_f32(); a.h = f.h.to_f32(); a.want = ui.Rect { x: f.x.to_f32(), y: f.y.to_f32(), w: a.w, h: a.h } }
+        if !f.layout.tabs.is_empty() && d.config.is("native_tab_persistence") && cwd.is_empty() { a.restore(f.layout) }
+    }
+    if a.tabs.is_empty() { a.new_tab(if cwd.is_empty() { .None } else { .Some(cwd.clone()) }) }
+    d.front = a.win
+    d.apps.push(move a)
+}
+
+priv fn shell(d: term.desk.Desk, menu: i32, fds: Vec<i32>, mut sh: ui.app.Shell<u64, term.desk.Msg>) {
+    for a in d.apps {
+        let win = a.win
+        // `tabbed` leaves ⌘W to us: it closes a pane.
+        sh.window_with(win, a.window_title(), ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: a.w, h: a.h }, initial_origin: if a.want.w > 0.0 { .Some(ui.app.Point { x: a.want.x, y: a.want.y }) } else { .None }, min: .Some(ui.Size { w: 400.0, h: 260.0 }), tabbed: true } })
+        sh.on_close(.In(win, .Close))
+        sh.on_change({ i => .In(win, .Info(i)) })
+        if a.next() is .Some(at) { sh.at("next$win", at, .Tick) }
+    }
+    if d.page.open {
+        sh.window_with(term.page.WIN, "Settings", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: 940.0, h: 680.0 }, min: .Some(ui.Size { w: 680.0, h: 420.0 }), tabbed: true } })
+        sh.on_close(.In(term.page.WIN, .Close))
+        sh.on_change({ i => .In(term.page.WIN, .Info(i)) })
+    }
+    sh.on_quit(.QuitAll)
+    sh.fd(menu, .Tick)
+    for fd in fds { sh.fd(fd, .Tick) }
+}
+
+priv fn save_windows(d: term.desk.Desk, p: Places) needs { std.sys.Fs, std.os.Libc } {
+    if p.state.is_empty() || d.apps.is_empty() { return }
+    let texts = d.config.is("native_buffer_persistence")
+    let keep = d.config.is("native_tab_persistence")
+    let all: Vec<term.layouts.Frame> = [term.layouts.Frame { x: a.want.x.to_f64(), y: a.want.y.to_f64(), w: a.want.w.to_f64(), h: a.want.h.to_f64(), full: a.full, layout: if keep { term.layouts.of(a, "", texts) } else { term.layouts.Layout {} } } for a in d.apps]
+    let _ = write("${p.state}/windows.json", std.json.encode(all))
+}
+
+/// The layouts of window `i` are those of all, and go on the disk.
+priv fn save_layouts(mut d: term.desk.Desk, i: u64, p: Places) needs { std.sys.Fs, std.os.Libc } {
+    if d.config.is("native_layout_autosave") && !d.apps[i].layout.is_empty() {
+        let l = term.layouts.of(d.apps[i], d.apps[i].layout, d.config.is("native_buffer_persistence"))
+        for x in mut d.apps[i].layouts { if x.name == l.name { x = l.clone() } }
+    }
+    let all = d.apps[i].layouts.clone()
+    for a in mut d.apps { a.layouts = all.clone() }
+    if !p.state.is_empty() { let text = std.json.encode(all); if text != read("${p.state}/layouts.json") { let _ = write("${p.state}/layouts.json", text) } }
+}
+
+priv fn look_at_window(mut a: term.app.App, mut r: ui.app.Runner<u64, term.desk.Msg>) needs { ui.WindowHost, term.desk.System } {
+    let at: [f32; 4] = [0.0; 4]
+    let _ = r.with_window(a.win) { mut sh => if sh.panel_origin() is .Some((x, y)) { at[0] = x; at[1] = y } }
+    let how = term.desk.System.frame(mut at)
+    if how == 0 { return }
+    a.full = how == 2
+    if at[2] > 1.0 { a.want = ui.Rect { x: at[0], y: at[1], w: at[2], h: at[3] } }
+}
+
+/// Changes the settings file, and everything after it.
+priv fn change(mut d: term.desk.Desk, p: Places, text: str) needs { std.sys.Fs, std.os.Libc, term.desk.System } {
+    if !p.config.is_empty() && !write(p.file(), text) { for a in mut d.apps { a.toast("Can't write config.txt") }; return }
+    d.text = text.clone()
+    configure(mut d, p, text)
+}
+
+/// Asks before all is closed, when the settings want it. True when it can go on.
+priv fn may_quit(mut d: term.desk.Desk) -> bool {
+    let n: u64 = 0
+    for a in d.apps { n += a.running() }
+    if d.apps.is_empty() || d.sure || !(d.config.is("warn_on_quit") || n > 0 && d.config.is("warn_on_quit_with_running_process")) { return true }
+    let i = d.at_front()
+    d.apps[i].ask = .Some(term.app.Ask { title: "Quit Terminal?", text: if n == 0 { "All the windows will close." } else { "${if n == 1 { "A program is" } else { "$n programs are" }} still running. Quit anyway?" }, yes: "Quit", does: "quit" })
+    false
+}
+
+priv fn clipboard(win: u64, mut r: ui.app.Runner<u64, term.desk.Msg>) -> Option<str> needs { ui.WindowHost } {
+    let got: Option<str> = .None
+    let _ = r.with_window(win) { mut sh => got = sh.clipboard_read() }
+    got
+}
+
+priv fn perform(mut d: term.desk.Desk, i: Option<u64>, move e: term.app.Effect, p: Places, mut r: ui.app.Runner<u64, term.desk.Msg>) needs { std.sys.Fs, std.os.Libc, ui.WindowHost, term.desk.System } {
+    let win = if i is .Some(k) { d.apps[k].win } else { term.page.WIN }
+    match move e {
+        .Copy(s) => { let _ = r.with_window(win) { mut sh => { let _ = sh.clipboard_write(s) } } }
+        .Paste => if i is .Some(k) { if clipboard(win, mut r) is .Some(s) { d.apps[k].tell(.Paste(s)) } }
+        .Answer(id) => if i is .Some(k) {
+            let b = std.bytes.Bytes.new()
+            b.push_str("\x1b]52;c;${std.enc.base64_str(std.bytes.of_str(clipboard(win, mut r) ?? ""), .Standard)}\x1b\\")
+            d.apps[k].asks.push(.Send { id, bytes: move b })
+        }
+        .Open(s) => term.desk.System.open(std.bytes.of_str(s))
+        .Window(cwd) => open_window(mut d, p, cwd, .None)
+        .Settings => if d.page.open { term.desk.System.raise(std.bytes.of_str("Settings")) } else {
+            if d.page.fonts.is_empty() { let room: Vec<u8> = Vec.filled(65536, 0); let n = term.desk.System.fonts(mut room); for f in term.desk.said(room, n).split("\n") { if !f.is_empty() { d.page.fonts.push(f.clone()) } } }
+            d.page.open = true
+            d.page.given = false
+            d.page.fill()
+        }
+        .Set { part, key, value } => change(mut d, p, term.config.write(d.text, part, key, value))
+        .Binds(lines) => change(mut d, p, term.config.write_binds(d.text, lines))
+        .Theme(id) => { let key = if i is .Some(k) { d.apps[k].theme_key(d.dark) } else { "theme" }; change(mut d, p, term.config.write(d.text, "", key, .Some(id))) }
+        .Preview(id) => if id is .Some(s) { if term.themes.find(d.themes, s) is .Some(t) { for a in mut d.apps { a.set_theme(t) } } } else { repaint(mut d) }
+        .Do(id) => match id { "quit" => d.quitting = true, "new_window" => open_window(mut d, p, "", .None), _ => () }
+        .Edit => if !p.config.is_empty() { if read(p.file()).is_empty() { let _ = write(p.file(), term.config.prettify("")) }; term.desk.System.edit(std.bytes.of_str(p.file())) }
+        .Prettify => change(mut d, p, term.config.prettify(d.text))
+        .ImportColors => term.desk.System.pick()
+        .Quit => d.quitting = true
+        .Leave => { d.sure = true; d.quitting = true }
+        .Restart => { d.quitting = true; d.again = true }
+        .Minimize => term.desk.System.minimize()
+        .Drag => term.desk.System.drag_window()
+        .Double => term.desk.System.double_click()
+        .About => term.desk.System.about(std.bytes.of_str("Version $VERSION\nBlood $BLOOD"))
+        .Layouts => if i is .Some(k) { look_at_window(mut d.apps[k], mut r); save_layouts(mut d, k, p); save_windows(d, p) }
+    }
+}
+
+/// What the system says: a menu, a file picked, folders to open, files dropped, dark or light.
+priv fn heed(mut d: term.desk.Desk, wake: std.os.Fd, p: Places) -> bool needs { std.sys.Fs, std.os.Libc, term.desk.System } {
+    let junk: [u8; 64] = [0; 64]
+    loop { let n = wake.read(mut junk) catch { std.os.Errno { .. } => 0 }; if n < 64 { break } }
+    let any = false
+    loop {
+        let what = term.desk.System.take()
+        if what == -1 { return any }
+        any = true
+        let room: Vec<u8> = Vec.filled(4096, 0)
+        let k = d.at_front()
+        if what >= 0 {
+            let id = term.commands.TABLE[what.to_u64()].id.clone()
+            if d.apps.is_empty() { if id == "new_window" || id == "new_tab" { open_window(mut d, p, "", .None) } else if id == "app_info" { term.desk.System.about(std.bytes.of_str("Version $VERSION\nBlood $BLOOD")) } } else { d.apps[k].now = std.perf.now_ns(); d.apps[k].run(id) }
+        } else if what == -3 {
+            loop {
+                let n = term.desk.System.opened(mut room)
+                if n == 0 { break }
+                let path = term.desk.said(room, n)
+                let dir = if (try std.sys.Fs.stat(path)) is .Ok(x) { if x.kind is .Dir { path.clone() } else { std.path.parent(path) ?? "" } } else { "" }
+                if dir.is_empty() { continue }
+                if d.apps.is_empty() { open_window(mut d, p, dir, .None) } else { d.apps[k].new_tab(.Some(dir)) }
+            }
+        } else if what == -5 {
+            let at: [f32; 2] = [0.0; 2]
+            let names: Vec<str> = []
+            loop { let n = term.desk.System.dropped(names.len(), mut at, mut room); if n == 0 { break }; names.push(term.desk.said(room, n)) }
+            let title = names.try_remove(0) ?? continue
+            for a in mut d.apps { if a.window_title() == title && !names.is_empty() { a.drop_files(at[0], at[1], names); break } }
+        } else if what == -2 {
+            let path = term.desk.said(room, term.desk.System.picked(mut room))
+            let id = term.config.theme_id((std.path.file_name(path) ?? "").replace(".json", ""))
+            let text = read(path)
+            if !d.apps.is_empty() { if term.themes.of_json(id, text).is_none() { d.apps[k].toast("That file has no colors") } else {
+                let _ = write("${p.config}/themes/$id.json", text)
+                d.themes = themes(p)
+                let key = d.apps[k].theme_key(d.dark)
+                change(mut d, p, term.config.write(d.text, "", key, .Some(id)))
+            } }
+        } else if what == -8 { let dark = term.desk.System.is_dark(); if dark != d.dark { d.dark = dark; repaint(mut d) } } else if what == -6 { for a in mut d.apps { a.look = true } }
+    }
+}
+
+/// `TERM_HOME` holds `assets`; an app in a bundle has its own. With `TERM_PROBE` nothing of the user is read or written, but for what
+/// `TERM_CONFIG` and `TERM_STATE` say.
+priv fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, ui.WindowHost, term.desk.System, std.os.Libc, std.sys.ProcSys, std.sys.Threads, pty.PtySys, term.shells.Whereabouts } {
+    std.sys.Process.ignore_sigpipe()
+    let room: Vec<u8> = Vec.filled(4096, 0)
+    let own = term.desk.said(room, term.desk.System.resources(mut room))
+    let user = std.sys.Env.var("HOME") ?? "."
+    let probe = std.sys.Env.var("TERM_PROBE") ?? ""
+    let p = Places {
+        home: std.path.resolve(std.sys.Env.var("TERM_HOME") ?? if own.is_empty() { "." } else { own }) ?? "."
+        config: std.sys.Env.var("TERM_CONFIG") ?? if probe.is_empty() { "$user/.config/terminal" } else { "" }
+        state: std.sys.Env.var("TERM_STATE") ?? if probe.is_empty() { "$user/Library/Application Support/nicolaspadari-terminal" } else { "" }
+    }
+    let d = term.desk.Desk { page: term.page.Page { theme: term.themes.plain() }, home: user.clone() }
+    d.themes = themes(p)
+    if d.themes.is_empty() { std.sys.Stdio.eprintln("Can't read ${p.home}/assets"); return 1 }
+    d.dark = term.desk.System.is_dark()
+    d.text = if p.config.is_empty() { "" } else { read(p.file()) }
+    d.config = term.config.read(d.text)
+    let none: Vec<str> = []
+    d.binds = term.commands.binds(d.config, mut none)
+    let frames = std.json.decode<Vec<term.layouts.Frame>>(read("${p.state}/windows.json")) catch { std.json.Bad { .. } => [] }
+    let args: Vec<str> = [x.clone() for x in std.os.args() if !x.starts_with("--")]
+    let cwd = if args.is_empty() { "" } else { std.path.resolve(args[0]) ?? "" }
+    if frames.is_empty() { open_window(mut d, p, cwd, .None) } else { let many = if d.config.is("native_tab_persistence") { frames.len() } else { 1 }; for i in 0..many {
+        let f = frames[i].clone()
+        let at: [f32; 4] = [f.x.to_f32(), f.y.to_f32(), f.w.to_f32(), f.h.to_f32()]
+        if term.desk.System.fit(mut at) { f.x = at[0].to_f64(); f.y = at[1].to_f64(); f.w = at[2].to_f64(); f.h = at[3].to_f64() }
+        open_window(mut d, p, if i == 0 { cwd } else { "" }, .Some(f))
+    } }
+    d.apps[0].layouts = std.json.decode<Vec<term.layouts.Layout>>(read("${p.state}/layouts.json")) catch { std.json.Bad { .. } => [] }
+    for k in 1..d.apps.len() { d.apps[k].layouts = d.apps[0].layouts.clone() }
+    let pipe = std.sys.PipePair { read: -1, write: -1 }
+    let _ = std.sys.ProcSys.pipe(mut pipe) catch { std.os.Errno { .. } => return 1 }
+    for fd in [pipe.read, pipe.write] { let _ = try std.sys.close_on_exec(fd) }
+    let (wake, tell) = (std.os.from_raw(pipe.read), std.os.from_raw(pipe.write))
+    let _ = try { std.os.set_nonblocking(wake)?; std.os.set_nonblocking(tell)? }
+    let menu = wake.borrow().raw_fd()
+    let shells = term.shells.Shells.new()
+    let fds: Vec<i32> = []
+    term.desk.System.repeat_keys()
+    term.desk.System.take_urls()
+    let r = ui.app.Runner.open<u64, term.desk.Msg>()
+    fonts(d, p, mut r)
+    let probing = term.probe.Probe { steps: probe.clone(), shot: std.sys.Env.var("TERM_SHOT") ?? "" }
+    let shown = false
+    let live = true
+    let family = d.config.text("font_family")
+    let looked: u64 = 0
+    while live && r.next(mut d, { s, mut sh => shell(s, menu, fds, mut sh) }, { win, s, mut v =>
+        if win == term.page.WIN { term.page.draw(s.page, mut v) } else if s.index(win) is .Some(i) { term.view.draw(s.apps[i], mut v) }
+    }, { mut s, move m, mut c =>
+        s.update(move m)
+        if s.focus() is .Some((win, id, key)) { if s.given != .Some((win, key)) { s.given = .Some((win, key)); c.focus(id) } }
+    }) {
+        if !shown {
+            shown = true
+            term.desk.System.start(tell.borrow().raw_fd())
+            term.desk.System.hold_edges()
+            term.desk.System.welcome()
+            term.desk.System.watch_frames()
+            configure(mut d, p, d.text.clone())
+        }
+        if heed(mut d, wake, p) { r.invalidate_all(); r.wake_now() }
+        for i in 0..d.apps.len() {
+            let win = d.apps[i].win
+            if !d.apps[i].measured && r.is_open(win) {
+                let cell: f32 = 0.0
+                let small: Vec<f32> = []
+                let _ = r.with_window(win) { mut sh =>
+                    cell = sh.measure_text("0000000000", 100.0, term.view.FACE_CODE, "") / 10.0
+                    for c in 32u32..127 { small.push(sh.measure_text(term.commands.char_of(c), term.app.LABEL, ui.FACE_REGULAR, "")) }
+                }
+                if cell > 1.0 { d.apps[i].cell = cell; d.apps[i].small = move small; d.apps[i].measured = true; look_at_window(mut d.apps[i], mut r) }
+                term.desk.System.backdrop(d.config.num("background_opacity") < 1.0, d.config.is("background_blur"))
+                r.invalidate(win)
+                r.wake_now()
+            }
+            if std.mem.replace(mut d.apps[i].look, false) { look_at_window(mut d.apps[i], mut r); r.invalidate(win) }
+        }
+        for win in shells.tend(mut d.apps) { r.invalidate(win); r.wake_now() }
+        fds = shells.fds.clone()
+        // The file may be changed by hand: it is looked at when one comes back to the app, and twice a second while it is open.
+        let now = std.perf.now_ns()
+        if !p.config.is_empty() && now > looked + 1_000_000_000 {
+            looked = now
+            let text = read(p.file())
+            if text != d.text && !text.is_empty() { d.text = text; configure(mut d, p, d.text.clone()); r.invalidate_all() }
+        }
+        for i in 0..d.apps.len() {
+            if i >= d.apps.len() { break }
+            while !d.apps[i].effects.is_empty() { for e in move std.mem.take(mut d.apps[i].effects) { r.invalidate_all(); perform(mut d, .Some(i), move e, p, mut r); r.wake_now() } }
+            paint_shells(mut d.apps[i], mut r)
+            lay_bars(mut d.apps[i], mut r)
+            lay_caret(mut d.apps[i], mut r)
+        }
+        while !d.page.effects.is_empty() { for e in move std.mem.take(mut d.page.effects) { r.invalidate_all(); perform(mut d, .None, move e, p, mut r); r.wake_now() } }
+        if d.config.text("font_family") != family { family = d.config.text("font_family"); fonts(d, p, mut r); for a in mut d.apps { a.measured = false }; r.wake_now() }
+        if d.focus() is .Some((win, id, key)) { if d.given != .Some((win, key)) && r.is_open(win) {
+            d.given = .Some((win, key))
+            let _ = r.send(mut d, win, .Tick, { mut _, move _, mut c => c.focus(id) })
+            r.invalidate(win)
+            r.wake_now()
+        } }
+        pointers(mut d, mut r)
+        if d.quitting { d.quitting = false; if may_quit(mut d) { live = false } else { d.again = false; r.invalidate_all(); r.wake_now() } }
+        if d.apps.view_of().any({ a => a.closing }) {
+            // The last window leaves behind how it was.
+            if d.apps.len() == 1 { look_at_window(mut d.apps[0], mut r); save_layouts(mut d, 0, p); save_windows(d, p) }
+            let i: u64 = 0
+            while i < d.apps.len() { if d.apps[i].closing { release(mut d.apps[i], mut r); let _ = d.apps.try_remove(i) } else { i += 1 } }
+            if d.apps.is_empty() && !d.page.open { live = false }
+            r.wake_now()
+        }
+        if !probe.is_empty() { live = probing.step(mut d, mut r) && live }
+    }
+    if !d.apps.is_empty() { for i in 0..d.apps.len() { look_at_window(mut d.apps[i], mut r) }; let k = d.at_front(); save_layouts(mut d, k, p); save_windows(d, p) }
+    r.close()
+    if d.again { term.desk.System.restart() }
+    shells.close()
+    let _ = try std.os.close(move wake)
+    let _ = try std.os.close(move tell)
+    term.desk.System.quit_now()
+    0
+}
+
+priv fn release(mut a: term.app.App, mut r: ui.app.Runner<u64, term.desk.Msg>) needs { ui.WindowHost } {
+    let win = a.win
+    for t in mut a.gone { let _ = r.with_window(win) { mut sh => t.state.release_gpu_media(mut sh) } }
+    a.gone.clear()
+    if a.closing { for t in mut a.tabs { for q in mut t.panes { let _ = r.with_window(win) { mut sh => q.state.release_gpu_media(mut sh) } } } }
+}
+
+/// What the shells on screen need from the window: their images. And where text is being written, for the system's input methods:
+/// without it the characters made with Option, `@` and `[` on many keyboards, and the accents are not there.
+priv fn paint_shells(mut a: term.app.App, mut r: ui.app.Runner<u64, term.desk.Msg>) needs { ui.WindowHost } {
+    let win = a.win
+    if !a.gone.is_empty() && !a.closing { release(mut a, mut r) }
+    if !a.tabs.is_empty() { let i = a.at; for q in mut a.tabs[i].panes { if q.state.has_pending_media_sync() { let _ = r.with_window(win) { mut sh => q.state.sync_gpu_media(mut sh) }; r.invalidate(win) } } }
+    let at = a.writing_at()
+    if at.is_some() || a.writing && !a.in_field() { let _ = r.with_window(win) { mut sh => { let _ = sh.set_ime_cursor(if at is .Some(x) { ui.ImeCursor.at(x, 0, 0) } else { ui.ImeCursor.inactive() }) } } }
+    a.writing = at.is_some()
+}
+
+priv fn lay_bars(mut a: term.app.App, mut r: ui.app.Runner<u64, term.desk.Msg>) needs { ui.WindowHost, term.desk.System } {
+    let c = a.theme.cursor
+    let rgb = c.r.to_u32() << 16 | c.g.to_u32() << 8 | c.b.to_u32()
+    let now = a.bars()
+    let lines = now.clone()
+    if !now.is_empty() { now.push(rgb.to_f32()) }
+    if now == a.barred { return }
+    let _ = r.with_window(a.win) { mut sh => if sh.panel_origin() is .Some((x, y)) { term.desk.System.bars(x, y, lines, rgb); a.barred = now.clone() } }
+}
+
+priv fn lay_caret(mut a: term.app.App, mut r: ui.app.Runner<u64, term.desk.Msg>) needs { ui.WindowHost, term.desk.System } {
+    let now = a.caret()
+    if now == a.careted { return }
+    let c = now ?? term.app.Caret { at: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, since: 0, rgb: 0 }
+    let _ = r.with_window(a.win) { mut sh => if sh.panel_origin() is .Some((x, y)) { term.desk.System.caret(x, y, [c.at.x, c.at.y, c.at.w, c.at.h], c.rgb); a.careted = now } }
+}
+
+priv fn pointers(mut d: term.desk.Desk, mut r: ui.app.Runner<u64, term.desk.Msg>) needs { ui.WindowHost } {
+    for a in mut d.apps { let c = a.cursor(); if c != a.shown_cursor { a.shown_cursor = c; let _ = r.with_window(a.win) { mut sh => { let _ = sh.set_cursor(c) } } } }
+    if !d.page.open { return }
+    let c = d.page.cursor()
+    if c != d.page.shown_cursor { d.page.shown_cursor = c; let _ = r.with_window(term.page.WIN) { mut sh => { let _ = sh.set_cursor(c) } } }
+}

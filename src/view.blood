@@ -1,0 +1,280 @@
+/// Drawing a window. Everything has its place from `term.app`: here there are only colors and shapes.
+namespace term.view
+
+pub const FACE_CODE: u8 = ui.FACE_USER
+pub const FACE_BOLD: u8 = ui.FACE_USER + 1
+/// `assets/icons/lucide.ttf`.
+pub const FACE_ICONS: u8 = ui.FACE_USER + 2
+/// The font of tabs and lists, when the settings have one.
+pub const FACE_UI: u8 = ui.FACE_USER + 3
+pub const PLUS: u32 = 0xe13d
+pub const CLOSE: u32 = 0xe1b2
+pub const PIN: u32 = 0xe259
+pub const CHECK: u32 = 0xe06c
+
+pub fn rect(mut v: ui.View<term.desk.Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.Color, radius: f32 = 0.0) { if w > 0.0 && h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h }, fill, radius }) } }
+pub fn frame(mut v: ui.View<term.desk.Msg>, at: ui.Rect, fill: ui.Color, line: ui.Color, radius: f32) { let _ = v.paint_rect(ui.PaintRect { at, fill, radius, border_w: 1.0, border_color: line }) }
+
+/// Text centered in a row that starts at `y` and is `h` high.
+pub fn put(mut v: ui.View<term.desk.Msg>, s: str, x: f32, y: f32, h: f32, color: ui.Color, font: ui.Font) {
+    if s.is_empty() { return }
+    let size = std.f32.round(font.size_pt * 1.2)
+    let top = std.f32.round((y + (h - size) / 2.0) * 2.0) / 2.0
+    let _ = v.paint_text(s, ui.PaintText { at: ui.Rect { x, y: top, w: 4000.0, h: size }, color, font })
+}
+
+pub fn glyph(mut v: ui.View<term.desk.Msg>, icon: u32, x: f32, y: f32, h: f32, color: ui.Color, size: f32 = 14.0) {
+    let _ = v.paint_text(term.commands.char_of(icon), ui.PaintText { at: ui.Rect { x, y: y + (h - size) / 2.0, w: size * 2.0, h: size }, color, font: ui.Font { face: FACE_ICONS, size_pt: size, explicit_face: true, line_height: size } })
+}
+
+pub fn label(pt: f32) -> ui.Font { ui.Font.sized(pt, ui.FACE_REGULAR) }
+pub fn strong(pt: f32) -> ui.Font { ui.Font.sized(pt, ui.FACE_SEMIBOLD) }
+
+/// `s` as long as `room` lets it be.
+pub fn fit(mut v: ui.View<term.desk.Msg>, s: str, room: f32, font: ui.Font) -> str {
+    if v.measure_text(s, font) <= room { return s.clone() }
+    let lo: u64 = 0
+    let hi = s.len()
+    while lo < hi { let mid = (lo + hi + 1) / 2; if v.measure_text("${s[0..s.floor_char_boundary(mid)]}…", font) <= room { lo = mid } else { hi = mid - 1 } }
+    if lo == 0 { "" } else { "${s[0..s.floor_char_boundary(lo)]}…" }
+}
+
+/// `b` laid over `a`, `n` of it.
+pub fn mix(a: vt.Rgb, b: vt.Rgb, n: f32) -> vt.Rgb {
+    vt.Rgb { r: between_of(a.r, b.r, n), g: between_of(a.g, b.g, n), b: between_of(a.b, b.b, n) }
+}
+
+fn between_of(x: u8, y: u8, n: f32) -> u8 { std.f32.round(x.to_f32() + (y.to_f32() - x.to_f32()) * n).to_u8() }
+
+/// The colors around the shells, all made from the theme's background and text. `veil` is a gray over the background: solid, not glass.
+pub struct Paint { pub ground: ui.Color, pub text: ui.Color, pub muted: ui.Color, pub faint: ui.Color, pub line: ui.Color, pub hover: ui.Color, pub active: ui.Color, pub raised: ui.Color, pub accent: ui.Color, pub danger: ui.Color, theme: term.themes.Theme }
+
+pub fn paint(t: term.themes.Theme, contrast: bool) -> Paint {
+    let more: f32 = if contrast { 1.6 } else { 1.0 }
+    let gray = if t.is_light() { vt.Rgb { r: 0, g: 0, b: 0 } } else { vt.Rgb { r: 255, g: 255, b: 255 } }
+    let veil = [term.themes.color(mix(t.background, gray, n * more)) for n in [0.035f32, 0.05, 0.09, 0.1]]
+    Paint {
+        ground: term.themes.color(t.background), text: term.themes.color(mix(t.background, t.foreground, 0.95)), muted: term.themes.color(mix(t.background, t.foreground, 0.62)), faint: term.themes.color(mix(t.background, t.foreground, 0.4))
+        line: veil[2], hover: veil[1], active: veil[3], raised: veil[0], accent: term.themes.color(t.cursor), danger: term.themes.color(t.ansi[1]), theme: t.clone()
+    }
+}
+
+fn seen_through(c: ui.Color, a: term.app.App) -> ui.Color { c.with_alpha(a.config.num("background_opacity")) }
+
+pub fn draw(a: term.app.App, mut v: ui.View<term.desk.Msg>) {
+    let p = paint(a.theme, a.config.is("chrome_contrast"))
+    let fill = ui.Box { h: .Fill }
+    v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        if !a.tabs.is_empty() { for i in 0..a.tabs[a.at].panes.len() {
+            let r = a.pane_rect(i)
+            if r.w <= 0.0 || r.h <= 0.0 { continue }
+            let q = a.tabs[a.at].panes[i]
+            inset(mut v, "pane${q.id}", r) { mut v => ui.terminal.view_pane(q.state, mut v) }
+        } }
+        v.stack("between", fill) { mut v => between(a, p, mut v) }
+        v.stack("chrome", fill) { mut v => header(a, p, mut v) }
+        if a.naming is .Some(n) { naming(a, n, p, mut v) }
+        v.stack("over", fill) { mut v => toasts(a, p, mut v) }
+        if a.palette.open { palette(a, p, mut v) }
+        if a.menu is .Some(m) { v.stack("menu", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v => menu(m, p, mut v) } }
+        if a.ask is .Some(q) { v.stack("ask", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v => ask(a, q, p, mut v) } }
+    }
+    let field = a.in_field()
+    let win = a.win
+    v.on_input() { move ev => match ev.kind {
+        .Down { .. } | .Up { .. } | .Move | .Leave | .Cancel | .Wheel { .. } | .Mods => ui.Reply.Send(.In(win, .Input(move ev)))
+        .Key { .. } | .Text { .. } | .Composing { .. } => if field { .Pass } else { ui.Reply.Send(.In(win, .Input(move ev))) }
+        _ => .Pass
+    } }
+}
+
+/// A part of the window that cuts what it draws at its edges and counts from its own corner.
+pub fn inset(mut v: ui.View<term.desk.Msg>, key: str, r: ui.Rect, draw: |mut ui.View<term.desk.Msg>| -> ()) {
+    let at = v.style(ui.Style { pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0 } })
+    let cut = v.style(ui.Style { clip_children: true })
+    v.stack(key, ui.Box { h: .Fill, style: at }) { mut v => v.stack("in", ui.Box { w: .Fixed { pt: r.w }, h: .Fixed { pt: r.h }, style: cut }) { mut v => draw(mut v) } }
+}
+
+/// The lines between the panes, around the one in front, and how far programs are. The line of one that can't say it is in `native/bars.m`.
+fn between(a: term.app.App, p: Paint, mut v: ui.View<term.desk.Msg>) {
+    if a.tabs.is_empty() { return }
+    let t = a.tabs[a.at]
+    for e in a.edges() { rect(mut v, e.at.x, e.at.y, e.at.w, e.at.h, p.line) }
+    if t.panes.len() > 1 && !t.zoomed { frame(mut v, a.pane_rect(t.at), ui.Color.clear(), p.accent.with_alpha(0.23), 0.0) }
+    for i in 0..t.panes.len() {
+        let r = a.pane_rect(i)
+        let q = t.panes[i]
+        if r.w <= 0.0 || q.progress is .Hidden | .Indeterminate { continue }
+        let ink = match q.progress { .Error => ui.Color.from_rgb(0xef4444, 1.0), .Paused => ui.Color.from_rgb(0xf59e0b, 1.0), _ => p.accent }
+        rect(mut v, r.x, r.y, r.w * q.percent.to_f32() / 100.0, 2.0, ink)
+    }
+}
+
+fn header(a: term.app.App, p: Paint, mut v: ui.View<term.desk.Msg>) {
+    let ground = seen_through(p.ground, a)
+    rect(mut v, 0.0, 0.0, a.w, term.app.HEADER, ground)
+    let s = a.strip()
+    if a.has_strip() { inset(mut v, "strip", s) { mut v =>
+        // The tabs share one track.
+        rect(mut v, 0.0, 0.0, s.w, s.h, p.raised, s.h / 2.0)
+        for (i, r) in a.tab_rects() { if r.x + r.w > s.x && r.x < s.x + s.w { tab(a, i, ui.Rect { x: r.x - s.x, y: 0.0, ..r }, p, mut v) } }
+    } } else { put(mut v, fit(mut v, a.window_title(), s.w - 20.0, strong(13.0)), s.x + 6.0, 0.0, term.app.HEADER, p.text, strong(13.0)) }
+    // On its own layer: what is painted after another node of a stack is lost.
+    v.stack("fixed", ui.Box { h: .Fill }) { mut v =>
+        let r = a.plus()
+        rect(mut v, r.x, r.y, r.w, r.h, if a.hot is .Plus { p.active } else { p.raised }, r.h / 2.0)
+        glyph(mut v, PLUS, r.x + 4.5, r.y, r.h, if a.hot is .Plus { p.text } else { p.muted }, 15.0)
+    }
+}
+
+/// The sign of what the programs of a tab say they are doing: the most pressing one.
+fn sign(t: term.app.Tab, p: Paint) -> Option<(str, ui.Color)> {
+    let best: u8 = 0
+    for q in t.panes { for s in q.states { best = std.num.max(best, match s.1 { .Waiting => 4, .Failed => 3, .Done => 2, .Working => 1, _ => 0 }) } }
+    let c = p.theme.ansi
+    match best { 4 => .Some(("?", term.themes.color(c[3]))), 3 => .Some(("!", term.themes.color(c[1]))), 2 => .Some(("✓", term.themes.color(c[2]))), 1 => .Some(("●", term.themes.color(c[4]))), _ => .None }
+}
+
+/// A plain gray tile, a little lighter than the background.
+fn tab(a: term.app.App, i: u64, r: ui.Rect, p: Paint, mut v: ui.View<term.desk.Msg>) {
+    let t = a.tabs[i]
+    let on = i == a.at
+    let over = a.hot is .Tab { at, .. } && at == i
+    let moved = a.drag is .Tab { live: true, .. }
+    if on || over { rect(mut v, r.x, r.y, r.w, r.h, if on { p.active } else { p.hover }, r.h / 2.0) }
+    let ink = if on { p.text } else { p.muted }
+    let left = r.x + 10.0
+    let working = false
+    for q in t.panes { working = working || !(q.progress is .Hidden) }
+    let mark = sign(t, p)
+    if mark is .Some((s, c)) { put(mut v, s, left, r.y, r.h, c, strong(11.0)) } else if working { rect(mut v, left + 1.0, r.y + r.h / 2.0 - 3.0, 6.0, 6.0, p.accent, 3.0) }
+    let room = r.w - 56.0
+    let all = a.shown()
+    let k = all.view_of().find_index({ x => x == i }) ?? 99
+    let hint = a.cmd_since > 0 && a.now >= a.cmd_since + term.app.HINT_NS && k < 9
+    let font = label(term.app.LABEL)
+    let name = fit(mut v, a.title_of(i), room, font)
+    put(mut v, name, r.x + 28.0 + std.num.max((room - v.measure_text(name, font)) / 2.0, 0.0), r.y, r.h, ink, font)
+    let end = r.x + r.w - term.app.TAB_CLOSE - 2.0
+    if hint { let s = "⌘${k + 1}"; rect(mut v, end - 8.0, r.y + r.h / 2.0 - 8.0, 26.0, 16.0, p.line, 4.0); put(mut v, s, end - 5.0, r.y, r.h, p.text, label(10.0)) } else if a.shows_close(i) {
+        let hot = a.hot is .Tab { close: true, .. } && over
+        if hot { rect(mut v, end + 1.0, r.y + r.h / 2.0 - 8.0, 16.0, 16.0, if t.pinned { p.line } else { p.danger.with_alpha(0.28) }, 5.0) }
+        glyph(mut v, if t.pinned { PIN } else { CLOSE }, end + 3.5, r.y, r.h, if hot { p.text } else { ink }, 11.0)
+    } else if t.pinned { glyph(mut v, PIN, end + 3.5, r.y, r.h, p.faint, 11.0) }
+    if moved { if a.goal is .Some(g) { if g < all.len() && all[g] == i && !on { rect(mut v, r.x, r.y + 3.0, 2.0, r.h - 6.0, p.accent) } } }
+}
+
+/// The style of a kit's field `h` high: its caret is as high as its text.
+pub fn field(p: Paint, h: f32, size: f32, empty: bool) -> ui.Style {
+    let over = std.num.max((h - std.f32.round(size * 1.4)) / 2.0, 0.0)
+    ui.Style { font: label(size), color: .Some(if empty { p.faint } else { p.text }), bg: .Some(ui.Color.clear()), caret_ink: .Some(p.accent), pad: ui.Insets { left: 6.0, right: 6.0, top: over, bottom: over } }
+}
+
+fn naming(a: term.app.App, n: term.app.Naming, p: Paint, mut v: ui.View<term.desk.Msg>) {
+    let at: Option<ui.Rect> = .None
+    for (i, r) in a.tab_rects() { if a.tabs[i].id == n.id { at = .Some(r) } }
+    let r = at ?? ui.Rect { w: std.num.min(a.strip().w, 260.0), ..a.strip() }
+    let win = a.win
+    v.stack("naming", ui.Box { h: .Fill }) { mut v =>
+        frame(mut v, r, p.active, p.accent, 7.0)
+        v.col("box", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0 } }) }) { mut v =>
+            v.text_field("field", "Name", n.field, ui.FieldSpec { w: .Fixed { pt: r.w }, h: .Fixed { pt: r.h }, style: v.style(field(p, r.h, term.app.LABEL, n.field.value.is_empty())) }) { move c => .In(win, .Typed(move c)) }
+            for k in [ui.KeyIn.Enter, ui.KeyIn.Escape] { v.on_key(k, ui.Mods {}, .In(win, .Pressed(k))) }
+        }
+    }
+}
+
+/// The node of the field with the keyboard.
+pub fn field_id(a: term.app.App) -> ui.Id { ui.key("root").child(if a.naming.is_some() { "naming" } else { "palette" }).child("box").child("field") }
+
+fn palette(a: term.app.App, p: Paint, mut v: ui.View<term.desk.Msg>) {
+    let q = a.palette
+    let r = a.palette_rect()
+    let win = a.win
+    v.stack("palette", ui.Box { h: .Fill }) { mut v =>
+        rect(mut v, 0.0, 0.0, a.w, a.h, ui.Color.from_rgb(0x000000, 0.16))
+        rect(mut v, r.x - 1.0, r.y + 3.0, r.w + 2.0, r.h + 2.0, ui.Color.from_rgb(0x000000, 0.25), 12.0)
+        frame(mut v, r, p.raised, p.line, 11.0)
+        glyph(mut v, q.kind.icon(), r.x + 17.0, r.y, term.palette.HEAD, p.muted, 16.0)
+        if !q.kind.asks() { rect(mut v, r.x + 1.0, r.y + term.palette.HEAD - 1.0, r.w - 2.0, 1.0, p.line) }
+        inset(mut v, "list", ui.Rect { x: r.x, y: r.y + term.palette.HEAD, w: r.w, h: a.palette.list_h() }) { mut v =>
+            if q.lines.is_empty() && !q.kind.asks() { put(mut v, "Nothing found", 20.0, term.palette.PAD, term.palette.ROW, p.muted, label(13.0)) }
+            for i in 0..q.lines.len() {
+                let y = term.palette.PAD + i.to_f32() * term.palette.ROW - q.top
+                if y + term.palette.ROW < 0.0 || y > a.palette.list_h() { continue }
+                let l = q.lines[i]
+                if i == q.pick { rect(mut v, 8.0, y, r.w - 16.0, term.palette.ROW, p.active, 7.0) }
+                glyph(mut v, l.icon, 20.0, y, term.palette.ROW, if i == q.pick { p.text } else { p.muted })
+                let end = r.w - 20.0
+                if l.on { glyph(mut v, CHECK, end - 14.0, y, term.palette.ROW, p.accent); end -= 24.0 }
+                if !l.keys.is_empty() { let w = v.measure_text(l.keys, label(11.0)) + 12.0; end -= w; rect(mut v, end, y + 9.0, w, 18.0, p.line, 4.0); put(mut v, l.keys, end + 6.0, y, term.palette.ROW, p.muted, label(11.0)); end -= 10.0 }
+                let note = fit(mut v, l.note, r.w * 0.4, label(11.0))
+                end -= v.measure_text(note, label(11.0))
+                put(mut v, note, end, y, term.palette.ROW, p.faint, label(11.0))
+                put(mut v, fit(mut v, l.title, end - 56.0, label(13.0)), 44.0, y, term.palette.ROW, p.text, label(13.0))
+            }
+            let whole = q.lines.len().to_f32() * term.palette.ROW + term.palette.PAD * 2.0
+            let h = a.palette.list_h()
+            if whole > h + 0.5 { let bar = std.num.max(h * h / whole, 18.0); rect(mut v, r.w - 6.0, q.top / (whole - h) * (h - bar), 3.0, bar, p.faint.with_alpha(0.6), 1.5) }
+        }
+        v.col("box", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { pad: ui.Insets { left: r.x + 40.0, top: r.y, right: 0.0, bottom: 0.0 } }) }) { mut v =>
+            v.text_field("field", q.kind.hint(), q.field, ui.FieldSpec { w: .Fixed { pt: r.w - 56.0 }, h: .Fixed { pt: term.palette.HEAD }, style: v.style(field(p, term.palette.HEAD, 15.0, q.field.value.is_empty())) }) { move c => .In(win, .Typed(move c)) }
+            for k in [ui.KeyIn.Up, ui.KeyIn.Down, ui.KeyIn.PageUp, ui.KeyIn.PageDown, ui.KeyIn.Enter, ui.KeyIn.Escape] { v.on_key(k, ui.Mods {}, .In(win, .Pressed(k))) }
+            v.on_key(.Char { ch: 'p' }, ui.Mods { cmd: true }, .In(win, .Run("toggle_command_palette")))
+        }
+    }
+}
+
+fn menu(m: term.app.Menu, p: Paint, mut v: ui.View<term.desk.Msg>) {
+    let r = m.rect()
+    rect(mut v, r.x - 1.0, r.y + 2.0, r.w + 2.0, r.h + 2.0, ui.Color.from_rgb(0x000000, 0.25), 9.0)
+    frame(mut v, r, p.raised, p.line, 8.0)
+    let y = r.y + term.app.MENU_PAD
+    for i in 0..m.items.len() {
+        let l = m.items[i]
+        if l.rule { rect(mut v, r.x + 8.0, y + 4.0, r.w - 16.0, 1.0, p.line); y += term.app.MENU_RULE; continue }
+        if m.pick == .Some(i) { rect(mut v, r.x + 5.0, y, r.w - 10.0, term.app.MENU_ROW, p.active, 5.0) }
+        put(mut v, l.label, r.x + 14.0, y, term.app.MENU_ROW, if l.off { p.faint } else { p.text }, label(12.5))
+        put(mut v, l.keys, r.x + r.w - 14.0 - v.measure_text(l.keys, label(11.5)), y, term.app.MENU_ROW, p.faint, label(11.5))
+        y += term.app.MENU_ROW
+    }
+}
+
+fn ask(a: term.app.App, q: term.app.Ask, p: Paint, mut v: ui.View<term.desk.Msg>) {
+    let r = a.ask_rect()
+    rect(mut v, 0.0, 0.0, a.w, a.h, ui.Color.from_rgb(0x000000, 0.3))
+    frame(mut v, r, p.raised, p.line, 12.0)
+    put(mut v, q.title, r.x + 20.0, r.y + 14.0, 24.0, p.text, strong(14.0))
+    let y = r.y + 42.0
+    for l in folded(mut v, q.text, r.w - 40.0, label(12.5), 3) { put(mut v, l, r.x + 20.0, y, 18.0, p.muted, label(12.5)); y += 18.0 }
+    let (no, yes) = a.ask_buttons()
+    frame(mut v, no, if q.hot == .Some(false) { p.active } else { p.hover }, p.line, 7.0)
+    put(mut v, "Cancel", no.x + (no.w - v.measure_text("Cancel", label(12.5))) / 2.0, no.y, no.h, p.text, label(12.5))
+    let base = if q.does == "clipboard" { p.accent } else { p.danger }
+    frame(mut v, yes, base.with_alpha(if q.hot == .Some(true) { 0.42 } else { 0.28 }), base.with_alpha(0.5), 7.0)
+    put(mut v, q.yes, yes.x + (yes.w - v.measure_text(q.yes, label(12.5))) / 2.0, yes.y, yes.h, p.text, label(12.5))
+}
+
+/// A text on more lines, at most `most`.
+pub fn folded(mut v: ui.View<term.desk.Msg>, s: str, room: f32, font: ui.Font, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    for w in s.split(" ") {
+        let more = if line.is_empty() { w.clone() } else { "$line $w" }
+        if line.is_empty() || v.measure_text(more, font) <= room { line = more } else { out.push(line); line = w.clone() }
+    }
+    out.push(line)
+    while out.len() > most { let _ = out.try_pop(); let k = out.len() - 1; if out.len() == most { out[k] = fit(mut v, "${out[k]} …", room, font) } }
+    [fit(mut v, l, room, font) for l in out]
+}
+
+fn toasts(a: term.app.App, p: Paint, mut v: ui.View<term.desk.Msg>) {
+    let y = term.app.HEADER + 12.0
+    for t in a.toasts {
+        let s = fit(mut v, t.0, a.w - 60.0, label(12.5))
+        let w = v.measure_text(s, label(12.5)) + 28.0
+        frame(mut v, ui.Rect { x: a.w - w - 14.0, y, w, h: 32.0 }, p.raised, p.line, 8.0)
+        put(mut v, s, a.w - w, y, 32.0, p.text, label(12.5))
+        y += 38.0
+    }
+}

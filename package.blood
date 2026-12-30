@@ -1,0 +1,26 @@
+/// The window and the menu bar need a little Objective-C (`native/`). Everything else is Blood.
+Package {
+    name: "nicolaspadari_terminal"
+    version: "1.0.0"
+    toolchain: "0.0.27"
+    src: "src"
+    entry: "term.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+        Dep { name: "ui.terminal", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true },
+        Dep { name: "vt", source: .Blood },
+        Dep { name: "pty", source: .Blood, allow_ffi: true },
+    ]
+    grants: [
+        // The widget can also show a shell of another machine: nobody here calls that part.
+        Grant { source: .Blood, via: ["ui.terminal", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Grant { source: .Blood, via: ["ui.terminal", "http", "schedule"], caps: [.Clock] },
+        Grant { source: .Blood, via: ["ui.terminal", "http", "tls"], caps: [.Fs] },
+        Grant { source: .Blood, via: ["ui.terminal", "http", "tls.io"], caps: [.Fs, .Net] },
+    ]
+    ffi: Ffi {
+        symbols: ["term_*"]
+        macos: Link { c_sources: ["native/menu.m", "native/smoothing.c", "native/feel.m", "native/cwd.c", "native/pace.m", "native/frame.m", "native/window.m", "native/bars.m", "native/caret.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit", "Carbon", "CoreText", "QuartzCore"] }
+    }
+}

@@ -1,0 +1,81 @@
+#!/bin/sh
+# Makes `dist/Terminal.app`; `script/bundle debug` makes `dist/Terminal Debug.app`, which can stay open next to the other.
+# TERM_SIGN is the identity to sign with; without one the signature is ad hoc, good for this Mac only.
+set -eu
+cd "$(dirname "$0")/.."
+case "${1-}" in
+	'') name="Terminal" id="com.nicolaspadari.terminal" ;;
+	debug) name="Terminal Debug" id="com.nicolaspadari.terminal.debug" ;;
+	*) echo "usage: script/bundle [debug]" >&2; exit 2 ;;
+esac
+version=$(sed -n 's/^ *version: "\(.*\)"/\1/p' package.blood)
+app="dist/$name.app"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+new="$work/$name.app/Contents"
+mkdir -p "$new/MacOS" "$new/Resources"
+
+blood build term.main -o "$new/MacOS/terminal"
+cp -Rc assets "$new/Resources/"
+cp LICENSE "$new/Resources/"
+{
+	(cd "$HOME/.blood/default" && cat LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt)
+	find assets -iname '*license*' -type f | sort | while read -r f; do printf '\n\n== %s\n\n' "$f"; cat "$f"; done
+} > "$new/Resources/THIRD_PARTY_LICENSES.txt"
+
+clang -fobjc-arc -framework AppKit script/app-icon.m -o "$work/app-icon"
+"$work/app-icon" "$work/terminal.iconset"
+iconutil -c icns "$work/terminal.iconset" -o "$new/Resources/terminal.icns"
+
+# macOS asks in the name of the app for what the programs inside of it do; without its text it refuses, or kills the program.
+usage() { printf '\t<key>NS%sUsageDescription</key><string>A program running in Terminal wants to %s.</string>\n' "$1" "$2"; }
+
+cat > "$new/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key><string>$id</string>
+	<key>CFBundleName</key><string>$name</string>
+	<key>CFBundleDisplayName</key><string>$name</string>
+	<key>CFBundleExecutable</key><string>terminal</string>
+	<key>CFBundleIconFile</key><string>terminal</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleShortVersionString</key><string>$version</string>
+	<key>CFBundleVersion</key><string>$version</string>
+	<key>LSMinimumSystemVersion</key><string>15.0</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+	<key>NSHumanReadableCopyright</key><string>© 2026 Nicola Spadari</string>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSPrincipalClass</key><string>NSApplication</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key><string>Folder</string>
+			<key>CFBundleTypeRole</key><string>Shell</string>
+			<key>LSHandlerRank</key><string>Alternate</string>
+			<key>LSItemContentTypes</key><array><string>public.folder</string></array>
+		</dict>
+	</array>
+$(usage DesktopFolder "use the files on your desktop")
+$(usage DocumentsFolder "use the files in your Documents folder")
+$(usage DownloadsFolder "use the files in your Downloads folder")
+$(usage RemovableVolumes "use the files on a removable disk")
+$(usage NetworkVolumes "use the files on a network disk")
+$(usage AppleEvents "control another app")
+$(usage Microphone "use the microphone")
+$(usage Camera "use the camera")
+$(usage LocalNetwork "reach devices on your local network")
+</dict>
+</plist>
+PLIST
+plutil -lint -s "$new/Info.plist"
+
+codesign --force --sign "${TERM_SIGN:--}" "$work/$name.app"
+codesign --verify --strict "$work/$name.app"
+rm -rf "$app"
+mkdir -p dist
+mv "$work/$name.app" "$app"
+ditto -c -k --keepParent "$app" "$app.zip"
+echo "$app $version: $(du -sh "$app" | cut -f1 | tr -d ' ')"

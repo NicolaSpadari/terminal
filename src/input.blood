@@ -1,0 +1,684 @@
+/// What comes in: the mouse, the keys, what the shells write, and the clocks.
+namespace term.app
+
+pub fn update(mut a: App, move m: Msg) {
+    a.now = std.perf.now_ns()
+    match move m {
+        .Input(ev) => a.take(ev)
+        .Info(i) => {
+            if i.focused != a.focused { a.cmd_since = 0; if !i.focused { a.effects.push(.Layouts) } }
+            a.focused = i.focused
+            if i.w > 0.0 { if i.w != a.w { a.follow = true }; a.w = i.w; a.h = i.h }
+        }
+        .Typed(change) => if a.naming.is_some() { if std.mem.take(mut a.naming) is .Some(n) { let n = move n; let _ = n.field.apply_change(change); a.naming = .Some(move n) } } else if a.palette.open {
+            let was = a.palette.field.value.clone()
+            let _ = a.palette.field.apply_change(change)
+            if a.palette.field.value != was { a.fill_palette(); a.palette.pick = 0; a.palette.top = 0.0; a.preview() }
+        }
+        .Pressed(key) => if a.naming.is_some() { if key is .Enter | .Escape { a.end_naming(key is .Enter) } } else if a.palette.open { a.palette_key(key) }
+        .Run(id) => a.run(id)
+        .Close => a.leave()
+        .Tick => ()
+    }
+    a.fit_strip()
+}
+
+/// Whether the keyboard is in a field of the kit.
+pub fn App.in_field(a: App) -> bool { a.ask.is_none() && (a.naming.is_some() || a.palette.open) }
+
+fn App.take(mut a: App, ev: ui.InputEvent) {
+    match ev.kind {
+        .Move | .Down { .. } | .Up { .. } | .Wheel { .. } => { a.px = ev.x; a.py = ev.y }
+        .Leave => { a.px = -1.0; a.py = -1.0; a.hot = .None; a.edge = .None; if a.menu is .Some(m) { a.menu = .Some(Menu { x: m.x, y: m.y, items: a.menu_items(), link: m.link.clone() }) } }
+        .Mods => { a.cmd_since = if ev.mods.cmd { if a.cmd_since == 0 { a.now } else { a.cmd_since } } else { 0 }; return }
+        _ => ()
+    }
+    if a.ask.is_some() { a.on_ask(ev); return }
+    if a.menu.is_some() && a.on_menu(ev) { return }
+    if a.palette.open && a.on_palette(ev) { return }
+    match ev.kind {
+        .Key { key, repeat } => { if a.palette.open || a.naming.is_some() { return }; a.on_key(key, repeat, ev.mods) }
+        .Text { text } => if !a.tabs.is_empty() { a.tell(.Commit { text: text.clone(), composed: false }) }
+        .Composing { text, caret } => if !a.tabs.is_empty() { a.tell(.Preedit { text: text.clone(), cursor: caret }) }
+        .Move => a.on_move(ev)
+        .Down { button, clicks } => { if a.naming.is_some() { a.end_naming(true) }; a.on_down(ev, button, clicks) }
+        .Up { button } => a.on_up(ev, button)
+        .Cancel => { if a.drag is .Shell && !a.tabs.is_empty() { let i = a.at; let p = a.tabs[i].at; a.tabs[i].panes[p].state.cancel_pointer() }; a.drag = .Idle; a.goal = .None }
+        .Wheel { dx, dy, .. } => a.on_wheel(ev, dx, dy)
+        _ => ()
+    }
+}
+
+// ---- keys ----
+
+fn vt_mods(m: ui.Mods) -> vt.KeyMods { vt.KeyMods { shift: m.shift, alt: m.opt, ctrl: m.ctrl, super_key: m.cmd } }
+
+fn vt_key(key: ui.KeyIn) -> Option<vt.Key> {
+    .Some(match key {
+        .Tab => .Tab, .Enter => .Enter, .Escape => .Escape, .Backspace => .Backspace, .Insert => .Insert, .Delete => .Delete
+        .Home => .Home, .End => .End, .PageUp => .PageUp, .PageDown => .PageDown, .Left => .Left, .Right => .Right, .Up => .Up, .Down => .Down
+        .Space => .Char(' ')
+        .F { n } => .F(n)
+        .Char { ch } => .Char(ch)
+        .Hotkey { .. } => return .None
+    })
+}
+
+/// What Mac terminals send for keys that have no code of their own.
+fn sent(key: ui.KeyIn, m: ui.Mods) -> Option<str> {
+    if m == (ui.Mods { opt: true }) { return match key { .Right => .Some("\x1bf"), .Left => .Some("\x1bb"), .Backspace => .Some("\x17"), .Delete => .Some("\x1bd"), _ => .None } }
+    if m == (ui.Mods { cmd: true }) { return match key { .Backspace => .Some("\x15"), .Left => .Some("\x01"), .Right => .Some("\x05"), .Delete => .Some("\x0b"), _ => .None } }
+    .None
+}
+
+fn scrolled(key: ui.KeyIn, m: ui.Mods) -> Option<vt.ScrollTarget> {
+    let shift = m == (ui.Mods { shift: true })
+    if !shift && m != (ui.Mods { cmd: true }) { return .None }
+    match key { .PageUp if shift => .Some(.PageUp), .PageDown if shift => .Some(.PageDown), .Home => .Some(.Top), .End => .Some(.Bottom), .Up if !shift => .Some(.Top), .Down if !shift => .Some(.Bottom), _ => .None }
+}
+
+fn App.on_key(mut a: App, key: ui.KeyIn, repeat: bool, m: ui.Mods) {
+    if term.commands.meant(a.binds, term.commands.stroke(key, m)) is .Some(id) { a.cmd_since = 0; a.run(id); return }
+    if a.tabs.is_empty() { return }
+    let i = a.at
+    let p = a.tabs[i].at
+    let bare = a.tabs[i].panes[p].state.overlay is .None
+    if key is .Escape && !bare { a.tell(.CloseOverlay); return }
+    if key is .Escape && a.drag is .Tab { .. } { a.drag = .Idle; a.goal = .None; return }
+    if scrolled(key, m) is .Some(to) { a.tabs[i].panes[p].state.term.scroll(to); a.redraw(i, p); return }
+    if bare { if sent(key, m) is .Some(s) { a.tell(.Commit { text: s, composed: true }); return } }
+    // The rest with ⌘ is for the system.
+    if m.cmd && !m.ctrl { return }
+    let to = vt_key(key) ?? return
+    a.tell(.Key(vt.KeyEvent { key: to, mods: vt_mods(m), action: if repeat { .Repeat } else { .Press }, text: if key is .Space && !m.ctrl && !m.opt { " " } else { "" } }))
+}
+
+// ---- the shells ----
+
+/// Gives the shell in front something typed or pointed at, and does what comes of it.
+pub fn App.tell(mut a: App, input: ui.terminal.PaneInput) {
+    if a.tabs.is_empty() { return }
+    let i = a.at
+    a.tell_pane(i, a.tabs[i].at, input)
+}
+
+fn App.tell_pane(mut a: App, i: u64, p: u64, input: ui.terminal.PaneInput) {
+    let acts: Vec<ui.terminal.PaneAction> = []
+    a.tabs[i].panes[p].state.handle_input(input, a.now, mut acts)
+    a.act(a.tabs[i].panes[p].id, move acts)
+}
+
+fn App.act(mut a: App, id: u64, move acts: Vec<ui.terminal.PaneAction>) {
+    for act in move acts {
+        match move act {
+            .SendBytes(bytes) => a.asks.push(.Send { id, bytes: move bytes })
+            .ResizePty { size, pixels } => a.asks.push(.Resize { id, size, pixels })
+            .CopyText(s) => { if s.is_empty() { continue }; if a.drag is .Shell && a.config.is("copy_on_select_toast") { a.toast("Copied to clipboard") }; a.effects.push(.Copy(s)) }
+            .RequestPaste => a.effects.push(.Paste)
+            .OpenLink(.File { path, .. }) => a.effects.push(.Open(path))
+            .OpenLink(.Url(url)) => if ui.terminal.is_safe_uri_scheme(url) { a.effects.push(.Open(url)) }
+            .TitleChanged(s) => a.titled(id, s)
+            .OscExt(e) => a.signal(id, e)
+            _ => ()
+        }
+    }
+}
+
+fn App.titled(mut a: App, id: u64, s: str) { if a.place(id) is .Some((i, p)) { a.tabs[i].panes[p].said = s.trim().clone() } }
+
+fn App.signal(mut a: App, id: u64, e: vt.OscExtEvent) {
+    let (i, p) = a.place(id) ?? return
+    match e {
+        .Progress { state, progress } => {
+            a.tabs[i].panes[p].progress = state
+            if progress is .Some(n) { a.tabs[i].panes[p].percent = n }
+        }
+        .ProgramStatus { status, .. } => match status {
+            .Query => a.asks.push(.Send { id, bytes: { let b = std.bytes.Bytes.new(); b.push_str("\x1b]7501;?\x1b\\"); b } })
+            .Report { state, fields } => {
+                let name = ""
+                for f in fields { if f.key == "id" { name = "${f.value}" } }
+                a.tabs[i].panes[p].states.retain { s => s.0 != name && !(state is .Clear && (name.is_empty() || s.0.starts_with("$name/"))) }
+                if !(state is .Clear | .Idle) { a.tabs[i].panes[p].states.push((name, state)) }
+            }
+        }
+        .Clipboard { data: .None, .. } => match a.config.text("clipboard_read") {
+            "allow" => a.effects.push(.Answer(id))
+            "ask" => if a.ask.is_none() { a.ask = .Some(Ask { title: "Allow Clipboard Access?", text: "A program in ${a.title_of(i)} wants to read the clipboard.", yes: "Allow", does: "clipboard", id }) }
+            _ => ()
+        }
+        _ => ()
+    }
+}
+
+/// What the shell `id` wrote. It is laid out when it is to be drawn.
+pub fn App.hear(mut a: App, id: u64, bytes: [u8]) {
+    let (i, p) = a.place(id) ?? return
+    let acts: Vec<ui.terminal.PaneAction> = []
+    let now = std.perf.now_ns()
+    a.tabs[i].panes[p].state.feed_deferred(bytes, now, mut acts)
+    // Programs give the cursor back this way: to what the settings say, not to a block.
+    if resets_cursor(bytes) { a.tabs[i].panes[p].state.feed_deferred(std.bytes.of_str(a.cursor_code()), now, mut acts) }
+    if !a.tabs[i].panes[p].run.is_empty() {
+        let b = std.bytes.Bytes.new()
+        b.push_str(std.mem.take(mut a.tabs[i].panes[p].run))
+        b.push_byte('\r')
+        a.asks.push(.Send { id, bytes: move b })
+    }
+    a.tabs[i].panes[p].look_at = now + SETTLE_NS
+    a.act(id, move acts)
+}
+
+fn resets_cursor(bytes: [u8]) -> bool {
+    let i: u64 = 0
+    let found = false
+    while i + 3 < bytes.len {
+        if bytes[i] == 27 && bytes[i + 1] == '[' {
+            let k = if bytes[i + 2] == '0' { i + 3 } else { i + 2 }
+            if k + 1 < bytes.len && bytes[k] == ' ' && bytes[k + 1] == 'q' { found = true } else if k + 1 < bytes.len && bytes[i + 2] >= '1' && bytes[i + 2] <= '6' && bytes[i + 3] == ' ' { found = false }
+        }
+        i += 1
+    }
+    found
+}
+
+/// Which shells are to be looked at now, for the folder and the program they have.
+pub fn App.to_look(mut a: App) -> Vec<u64> {
+    let now = std.perf.now_ns()
+    let out: Vec<u64> = []
+    for t in mut a.tabs { for p in mut t.panes { if p.look_at > 0 && p.look_at <= now { p.look_at = 0; out.push(p.id) } } }
+    out
+}
+
+pub fn App.looked(mut a: App, id: u64, cwd: str, line: str, busy: bool) {
+    let (i, p) = a.place(id) ?? return
+    if !cwd.is_empty() { a.tabs[i].panes[p].cwd = cwd.clone() }
+    if a.tabs[i].panes[p].busy && !busy {
+        // What the program left behind goes with it.
+        a.tabs[i].panes[p].said = ""
+        a.tabs[i].panes[p].progress = .Hidden
+        a.tabs[i].panes[p].states.retain { s => s.1 is .Done | .Failed }
+    }
+    a.tabs[i].panes[p].line = if busy { line.clone() } else { "" }
+    a.tabs[i].panes[p].busy = busy
+}
+
+pub fn App.ended(mut a: App, id: u64) { if a.place(id) is .Some((i, p)) { a.drop_pane(i, p) } }
+
+/// How much the panes that aren't in front are dimmed.
+const DIM: f32 = 0.22
+/// The widget's: how long its cursor is on or off, and after how long without anything new it stays on.
+const BLINK_NS: u64 = 530_000_000
+const RESTS_NS: u64 = 60_000_000_000
+
+/// Keeps the widget's cursor in the off part of its blinking: `native/caret.m` shows one that fades in its place.
+fn hide_caret(mut s: ui.terminal.PaneState, now: u64) { s.blink_epoch_ns = now - BLINK_NS; s.cursor_blink_on = false }
+
+/// Once per turn: sizes, keyboard and clocks of the shells. True when there is something new to draw.
+pub fn App.tick(mut a: App) -> bool {
+    let now = std.perf.now_ns()
+    let fresh = false
+    let n = a.toasts.len()
+    a.toasts.retain { t => t.1 > now }
+    if a.toasts.len() != n { fresh = true }
+    if a.tabs.is_empty() || !a.measured { return fresh }
+    let m = a.metrics()
+    let size = a.font_size()
+    let early = now < a.drawn + FRAME_NS
+    let fades = a.config.text("cursor_style") == "fade" && a.config.is("cursor_blink")
+    for i in 0..a.tabs.len() { for p in 0..a.tabs[i].panes.len() {
+        let id = a.tabs[i].panes[p].id
+        let acts: Vec<ui.terminal.PaneAction> = []
+        let front = i == a.at && p == a.tabs[i].at
+        let on = front && a.focused && !a.in_field() && a.ask.is_none()
+        if a.tabs[i].panes[p].state.focused != on { a.tabs[i].panes[p].state.handle_input(.Focus(on), now, mut acts) }
+        if i == a.at {
+            if front { a.tabs[i].panes[p].states.retain { s => !(s.1 is .Done | .Failed) } }
+            let r = a.pane_rect(p)
+            let shade: f32 = if front || a.tabs[i].panes.len() == 1 { 0.0 } else { DIM }
+            if a.tabs[i].panes[p].state.dim_alpha != shade { a.tabs[i].panes[p].state.dim_alpha = shade; fresh = true }
+            if r.w > 0.0 && r.h > 0.0 {
+                if a.tabs[i].panes[p].state.metrics != m { a.tabs[i].panes[p].state.set_metrics(m, size); a.tabs[i].panes[p].fit_w = 0.0 }
+                if a.tabs[i].panes[p].fit_w != r.w || a.tabs[i].panes[p].fit_h != r.h {
+                    a.tabs[i].panes[p].fit_w = r.w
+                    a.tabs[i].panes[p].fit_h = r.h
+                    a.tabs[i].panes[p].state.handle_input(.Resize { width_pt: r.w, height_pt: r.h }, now, mut acts)
+                }
+                a.tabs[i].panes[p].state.mark_presented()
+                if on && fades && now < a.tabs[i].panes[p].state.last_activity_ns + RESTS_NS && a.tabs[i].panes[p].state.snap.cursor is .Visible { shape: .Bar, blink: true, .. } { hide_caret(mut a.tabs[i].panes[p].state, now) }
+                if !early || !a.tabs[i].panes[p].state.has_pending_snapshot() {
+                    a.tabs[i].panes[p].state.tick(now, mut acts)
+                    if std.mem.replace(mut a.tabs[i].panes[p].state.dirty, false) { fresh = true }
+                }
+            }
+        }
+        a.act(id, move acts)
+    } }
+    if fresh { a.drawn = now }
+    fresh
+}
+
+/// When the next turn is wanted, with nobody doing anything.
+pub fn App.next(a: App) -> Option<u64> {
+    let now = std.perf.now_ns()
+    let least: u64 = if a.stuck { now + 10_000_000 } else { std.u64.MAX }
+    for t in a.toasts { least = std.num.min(least, t.1) }
+    for i in 0..a.tabs.len() { for p in 0..a.tabs[i].panes.len() {
+        let q = a.tabs[i].panes[p]
+        if q.look_at > 0 { least = std.num.min(least, q.look_at) }
+        if i != a.at { continue }
+        if q.state.has_pending_snapshot() { least = std.num.min(least, a.drawn + FRAME_NS) } else if q.state.next_tick_deadline_ns(now) is .Some(at) { least = std.num.min(least, at) }
+    } }
+    if a.cmd_since > 0 && now < a.cmd_since + HINT_NS { least = std.num.min(least, a.cmd_since + HINT_NS) }
+    if least == std.u64.MAX { .None } else { .Some(least) }
+}
+
+/// How long ⌘ is held before the tabs show their numbers.
+pub const HINT_NS: u64 = 350_000_000
+
+/// The lines of programs at work without saying how far they are, for `native/bars.m`: a number, left, top and width of each.
+pub fn App.bars(a: App) -> Vec<f32> {
+    let out: Vec<f32> = []
+    if a.tabs.is_empty() { return out }
+    for p in 0..a.tabs[a.at].panes.len() {
+        let r = a.pane_rect(p)
+        let q = a.tabs[a.at].panes[p]
+        if q.progress is .Indeterminate && r.w > 0.0 { for n in [(q.id % 1_000_000).to_f32(), r.x, r.y, r.w] { out.push(n) } }
+    }
+    out
+}
+
+/// Where the cursor of the shell is, for the system's input methods.
+pub fn App.writing_at(a: App) -> Option<ui.Rect> {
+    if a.tabs.is_empty() || !a.focused || a.in_field() || a.ask.is_some() { return .None }
+    let t = a.tabs[a.at]
+    let r = a.pane_rect(t.at)
+    let s = t.panes[t.at].state
+    let (row, col): (u64, u64) = if s.snap.cursor is .Visible { row, col, .. } { (row, col) } else { (0, 0) }
+    .Some(ui.Rect { x: r.x + s.metrics.pad_x + col.to_f32() * s.metrics.cell_w, y: r.y + s.metrics.pad_y + row.to_f32() * s.metrics.cell_h, w: s.metrics.cell_w, h: s.metrics.cell_h })
+}
+
+/// A line that fades, and `since` when: each key makes it whole again.
+@derive(Copy, Eq)
+pub struct Caret { pub at: ui.Rect, pub since: u64, pub rgb: u32 }
+
+/// The caret for `native/caret.m`, while the widget hides its own and nothing lies over the shell.
+pub fn App.caret(a: App) -> Option<Caret> {
+    if a.palette.open || a.menu.is_some() { return .None }
+    let at = a.writing_at()?
+    let t = a.tabs[a.at]
+    let s = t.panes[t.at].state
+    if s.cursor_blink_on || !(s.snap.cursor is .Visible { shape: .Bar, blink: true, .. }) || !(s.overlay is .None) || s.ime is .Preedit { .. } { return .None }
+    let c = a.theme.cursor
+    .Some(Caret { at: ui.Rect { w: 2.0, ..at }, since: s.last_activity_ns, rgb: c.r.to_u32() << 16 | c.g.to_u32() << 8 | c.b.to_u32() })
+}
+
+fn quoted(s: str) -> str {
+    let plain = !s.is_empty()
+    for i in 0..s.len() { let b = s.byte(i); if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '/' || b == '.' || b == '-' || b == '_' || b == '+' || b == ':' || b == ',' || b == '@') { plain = false } }
+    if plain { s.clone() } else { "'${s.replace("'", "'\\''")}'" }
+}
+
+/// Files dropped on a shell: their paths, as it wants them.
+pub fn App.drop_files(mut a: App, x: f32, y: f32, paths: Vec<str>) {
+    if a.pane_at(x, y) is .Some(p) { a.tabs[a.at].at = p }
+    a.tell(.Paste("${std.text.join([quoted(p) for p in paths], " ")} "))
+}
+
+// ---- the mouse ----
+
+pub fn App.spot_at(a: App, x: f32, y: f32) -> Spot {
+    if inside(a.plus(), x, y) { return .Plus }
+    let s = a.strip()
+    if y < HEADER && x >= s.x && x < s.x + s.w { for (i, r) in a.tab_rects() { if x >= r.x && x < r.x + r.w { return .Tab { at: i, close: x >= r.x + r.w - TAB_CLOSE } } } }
+    .None
+}
+
+fn App.in_pane(a: App, p: u64, x: f32, y: f32) -> (f32, f32, u64, u64) {
+    let r = a.pane_rect(p)
+    let s = a.tabs[a.at].panes[p].state
+    let (col, row) = s.metrics.hit_cell(x - r.x, y - r.y, s.snap.size)
+    (x - r.x, y - r.y, col, row)
+}
+
+fn vt_button(b: ui.Button) -> vt.MouseButton { match b { .Left => .Left, .Right => .Right, .Middle => .Middle } }
+
+fn App.edge_at(a: App, x: f32, y: f32) -> Option<u64> {
+    let all = a.edges()
+    for n in 0..all.len() { let r = all[n].at; if inside(if all[n].down { ui.Rect { y: r.y - 3.0, h: 7.0, ..r } } else { ui.Rect { x: r.x - 3.0, w: 7.0, ..r } }, x, y) { return .Some(n) } }
+    .None
+}
+
+fn App.on_move(mut a: App, ev: ui.InputEvent) {
+    match a.drag {
+        .Tab { from, live } => {
+            let live = live || std.f32.abs(ev.x - from.0) + std.f32.abs(ev.y - from.1) > PULL
+            a.drag = .Tab { from, live }
+            a.goal = .None
+            if live { let all = a.tab_rects(); for k in 0..all.len() { let r = all[k].1; if ev.x >= r.x && ev.x < r.x + r.w { a.goal = .Some(k) } } }
+        }
+        .Split(n) => { let _ = a.tabs[a.at].grid.pull(a.area(), n, .Some((ev.x, ev.y))) }
+        .Shell => if !a.tabs.is_empty() { let p = a.tabs[a.at].at; let (x, y, col, row) = a.in_pane(p, ev.x, ev.y); a.tell(.PointerMove { col, row, x_pt: x, y_pt: y, mods: vt_mods(ev.mods) }) }
+        .Idle => {
+            a.hot = a.spot_at(ev.x, ev.y)
+            a.edge = a.edge_at(ev.x, ev.y)
+            if a.edge.is_some() { return }
+            if a.pane_at(ev.x, ev.y) is .Some(p) { let (x, y, col, row) = a.in_pane(p, ev.x, ev.y); a.tell_pane(a.at, p, .PointerMove { col, row, x_pt: x, y_pt: y, mods: vt_mods(ev.mods) }) }
+        }
+    }
+}
+
+fn App.on_down(mut a: App, ev: ui.InputEvent, button: ui.Button, clicks: u32) {
+    match a.spot_at(ev.x, ev.y) {
+        .Plus => { if button is .Left { a.run("new_tab") }; return }
+        .Tab { at, close } => {
+            if button is .Middle { a.want_close(at, .None); return }
+            let id = a.tabs[at].id
+            if close && button is .Left && a.shows_close(at) { if a.tabs[at].pinned { a.tabs[at].pinned = false } else { a.want_close(at, .None) }; return }
+            a.show(at)
+            if button is .Right { a.open_menu(ev.x, ev.y, "") } else if clicks == 2 { a.name_now(id, a.title_of(at)) } else { a.drag = .Tab { from: (ev.x, ev.y), live: false } }
+            return
+        }
+        .None => ()
+    }
+    if ev.y < HEADER { if button is .Left { a.effects.push(if clicks == 2 { .Double } else { .Drag }) }; return }
+    if a.edge_at(ev.x, ev.y) is .Some(n) { if clicks == 2 { let _ = a.tabs[a.at].grid.pull(a.area(), n, .None) } else { a.drag = .Split(n) }; return }
+    let p = a.pane_at(ev.x, ev.y) ?? return
+    a.tabs[a.at].at = p
+    let s = a.tabs[a.at].panes[p].state
+    // A program that wants the mouse gets it, unless Shift is held.
+    if button is .Right && (ev.mods.shift || s.term.modes().mouse_tracking is .None) {
+        let link = if s.hover is .Some(h) { match h.target { .Url(u) => u.clone(), .File { path, .. } => path.clone() } } else { "" }
+        a.open_menu(ev.x, ev.y, "pane", link)
+        return
+    }
+    a.drag = .Shell
+    let (x, y, col, row) = a.in_pane(p, ev.x, ev.y)
+    a.tell(.PointerDown { button: vt_button(button), col, row, x_pt: x, y_pt: y, clicks: if clicks % 3 == 1 { .Single } else if clicks % 3 == 2 { .Double } else { .Triple }, mods: vt_mods(ev.mods) })
+}
+
+fn App.on_up(mut a: App, ev: ui.InputEvent, button: ui.Button) {
+    match a.drag {
+        .Shell => if !a.tabs.is_empty() { let p = a.tabs[a.at].at; let (x, y, col, row) = a.in_pane(p, ev.x, ev.y); a.tell(.PointerUp { button: vt_button(button), col, row, x_pt: x, y_pt: y, mods: vt_mods(ev.mods) }) }
+        .Tab { live: true, .. } => if std.mem.take(mut a.goal) is .Some(k) { a.move_tab(k) }
+        _ => ()
+    }
+    a.drag = .Idle
+    a.goal = .None
+}
+
+fn App.on_wheel(mut a: App, ev: ui.InputEvent, dx: f32, dy: f32) {
+    if ev.y < HEADER { a.scroll += if dx != 0.0 { dx } else { dy }; return }
+    let p = a.pane_at(ev.x, ev.y) ?? return
+    let i = a.at
+    let m = a.metrics()
+    // 3 is the pace of the system.
+    let moved = a.tabs[i].panes[p].wheel - dy / m.cell_h * a.config.num("mouse_scroll_multiplier") / 3.0
+    let lines = std.f32.trunc(moved)
+    a.tabs[i].panes[p].wheel = moved - lines
+    if lines == 0.0 { return }
+    let (x, y, col, row) = a.in_pane(p, ev.x, ev.y)
+    a.tell_pane(i, p, .Scroll { delta_lines: lines.to_i64(), mods: vt_mods(ev.mods), col, row, x_pt: x, y_pt: y })
+}
+
+pub fn App.shows_close(a: App, i: u64) -> bool { a.hot is .Tab { at, .. } && at == i }
+
+pub fn App.cursor(a: App) -> ui.PointerCursor {
+    if a.in_field() || a.ask.is_some() || a.menu.is_some() { return .Default }
+    if a.drag is .Split(n) { let all = a.edges(); return if n < all.len() && all[n].down { .ResizeNS } else { .ResizeEW } }
+    if a.edge is .Some(n) { let all = a.edges(); if n < all.len() { return if all[n].down { .ResizeNS } else { .ResizeEW } } }
+    let p = a.pane_at(a.px, a.py) ?? return .Default
+    let s = a.tabs[a.at].panes[p].state
+    if s.hover.is_some() { .Pointer } else if s.overlay is .None && s.term.modes().mouse_tracking is .None { .Text } else { .Default }
+}
+
+// ---- menus and questions ----
+
+pub const MENU_W: f32 = 220.0
+pub const MENU_ROW: f32 = 26.0
+pub const MENU_RULE: f32 = 9.0
+pub const MENU_PAD: f32 = 5.0
+
+fn App.open_menu(mut a: App, x: f32, y: f32, kind: str, link: str = "") {
+    let many = a.tabs[a.at].panes.len() > 1
+    let picked = a.tabs[a.at].panes[a.tabs[a.at].at].state.term.selection().is_some()
+    let list: Vec<(str, str, bool)> = if kind == "pane" {
+        [("Open Link", "open_link", link.is_empty()), ("Copy Link", "copy_link", link.is_empty()), ("", "", false), ("Copy", "copy", !picked), ("Paste", "paste", false), ("Select All", "select_all", false), ("Find", "open_search", false), ("", "", false)
+         ("Split Right", "split_pane_vertical", false), ("Split Down", "split_pane_horizontal", false), ("Toggle Pane Zoom", "toggle_pane_zoom", !many), ("", "", false), ("Clear Screen", "clear_screen", false), ("Clear Scrollback", "clear_scrollback", false), ("", "", false), ("Close Pane", "close_pane", false)]
+    } else {
+        [("New Tab", "new_tab", false), ("Duplicate Tab", "duplicate_tab", false), ("", "", false), ("Rename Tab", "rename_tab", false), (if a.tabs[a.at].pinned { "Unpin Tab" } else { "Pin Tab" }, "pin_tab", false), ("Move Tab Left", "move_tab_left", false), ("Move Tab Right", "move_tab_right", false), ("", "", false), ("Close Tab", "close_tab", false), ("Close Other Tabs", "close_other_tabs", a.shown().len() < 2)]
+    }
+    let items: Vec<Item> = []
+    for (label, does, off) in list {
+        if link.is_empty() && does.ends_with("_link") || items.is_empty() && does.is_empty() { continue }
+        items.push(Item { label: label.clone(), does: does.clone(), off, rule: does.is_empty(), keys: term.commands.signs(term.commands.keys_of(a.binds, does)) })
+    }
+    let h = MENU_PAD * 2.0
+    for i in items { h += if i.rule { MENU_RULE } else { MENU_ROW } }
+    a.menu = .Some(Menu { x: std.num.max(std.num.min(x, a.w - MENU_W - 6.0), 0.0), y: std.num.max(std.num.min(y, a.h - h - 6.0), 0.0), items: move items, link: link.clone() })
+}
+
+fn App.menu_items(a: App) -> Vec<Item> { if a.menu is .Some(m) { [Item { label: i.label.clone(), does: i.does.clone(), keys: i.keys.clone(), off: i.off, rule: i.rule } for i in m.items] } else { [] } }
+
+pub fn Menu.rect(m: Menu) -> ui.Rect { let h = MENU_PAD * 2.0; for i in m.items { h += if i.rule { MENU_RULE } else { MENU_ROW } }; ui.Rect { x: m.x, y: m.y, w: MENU_W, h } }
+
+fn Menu.line_at(m: Menu, x: f32, y: f32) -> Option<u64> {
+    if !inside(m.rect(), x, y) { return .None }
+    let at = m.y + MENU_PAD
+    for i in 0..m.items.len() { let h = if m.items[i].rule { MENU_RULE } else { MENU_ROW }; if y >= at && y < at + h { return if m.items[i].rule || m.items[i].off { .None } else { .Some(i) } }; at += h }
+    .None
+}
+
+/// False when the event is for what lies under the menu.
+fn App.on_menu(mut a: App, ev: ui.InputEvent) -> bool {
+    let m = std.mem.take(mut a.menu) ?? return false
+    match ev.kind {
+        .Move => { m.pick = m.line_at(ev.x, ev.y); a.menu = .Some(move m) }
+        .Down { .. } | .Up { .. } => {
+            let on = m.line_at(ev.x, ev.y)
+            if on is .Some(i) { if ev.kind is .Up { .. } { a.choose(m, i) } else { a.menu = .Some(move m) } } else if inside(m.rect(), ev.x, ev.y) || ev.kind is .Up { .. } { a.menu = .Some(move m) }
+        }
+        .Key { key, .. } => match key {
+            .Escape => ()
+            .Enter => if m.pick is .Some(i) { a.choose(m, i) }
+            .Up | .Down => {
+                let n = m.items.len()
+                let i = m.pick ?? if key is .Down { n - 1 } else { 0 }
+                loop { i = (i + (if key is .Down { 1 } else { n - 1 })) % n; if !m.items[i].rule && !m.items[i].off { break } }
+                m.pick = .Some(i)
+                a.menu = .Some(move m)
+            }
+            _ => a.menu = .Some(move m)
+        }
+        .Leave => { m.pick = .None; a.menu = .Some(move m) }
+        _ => a.menu = .Some(move m)
+    }
+    true
+}
+
+fn App.choose(mut a: App, m: Menu, i: u64) {
+    match m.items[i].does {
+        "open_link" => a.effects.push(.Open(m.link.clone()))
+        "copy_link" => a.effects.push(.Copy(m.link.clone()))
+        _ => a.run(m.items[i].does)
+    }
+}
+
+pub const ASK_W: f32 = 380.0
+pub const ASK_H: f32 = 150.0
+pub fn App.ask_rect(a: App) -> ui.Rect { ui.Rect { x: (a.w - ASK_W) / 2.0, y: std.num.max((a.h - ASK_H) * 0.4, 0.0), w: ASK_W, h: ASK_H } }
+
+/// The two buttons: no, then yes.
+pub fn App.ask_buttons(a: App) -> (ui.Rect, ui.Rect) {
+    let r = a.ask_rect()
+    let q = a.ask
+    let w: f32 = if q is .Some(x) { std.num.max(a.wide(x.yes) + 32.0, 84.0) } else { 84.0 }
+    let yes = ui.Rect { x: r.x + r.w - w - 16.0, y: r.y + r.h - 46.0, w, h: 30.0 }
+    (ui.Rect { x: yes.x - 92.0, y: yes.y, w: 84.0, h: 30.0 }, yes)
+}
+
+fn App.on_ask(mut a: App, ev: ui.InputEvent) {
+    let (no, yes) = a.ask_buttons()
+    let on: Option<bool> = if inside(no, ev.x, ev.y) { .Some(false) } else if inside(yes, ev.x, ev.y) { .Some(true) } else { .None }
+    match ev.kind {
+        .Move => if std.mem.take(mut a.ask) is .Some(q) { let q = move q; q.hot = on; a.ask = .Some(move q) }
+        .Up { .. } => if on is .Some(b) { a.answer(b) }
+        .Key { key: .Enter, .. } => a.answer(true)
+        .Key { key: .Escape, .. } => a.answer(false)
+        _ => ()
+    }
+}
+
+// ---- the palette ----
+
+pub fn App.open_palette(mut a: App, kind: term.palette.Kind) {
+    a.menu = .None
+    a.naming = .None
+    a.palette.open = true
+    a.palette.kind = kind
+    a.palette.field = ui.TextField {}
+    a.palette.pick = 0
+    a.palette.top = 0.0
+    a.fill_palette()
+    for i in 0..a.palette.lines.len() { if a.palette.lines[i].on { a.palette.pick = i } }
+    a.keep_pick()
+}
+
+pub fn App.close_palette(mut a: App) {
+    let themes = a.palette.kind is .Themes
+    a.palette.open = false
+    a.palette.lines.clear()
+    // Without a choice the theme goes back to the one in use.
+    if themes { a.effects.push(.Preview(.None)) }
+}
+
+/// The setting that says the theme in use now.
+pub fn App.theme_key(a: App, dark: bool) -> str { if a.config.text("theme_mode") != "system" { "theme" } else if dark { "theme_dark" } else { "theme_light" } }
+
+fn App.fill_palette(mut a: App) {
+    let q = a.palette.field.value.clone()
+    let out: Vec<(u64, term.palette.Line)> = []
+    match a.palette.kind {
+        .Commands => {
+            for t in term.commands.TABLE {
+                if t.group.is_empty() { continue }
+                if term.commands.score(q, t.title, "${t.find} ${t.group}") is .Some(n) { out.push((n, term.palette.Line { title: t.title.clone(), note: t.group.clone(), icon: t.icon, does: t.id.clone(), keys: term.commands.signs(term.commands.keys_of(a.binds, t.id)) })) }
+            }
+            for t in a.config.tasks { if t.layout.is_empty() || t.layout == a.layout { if term.commands.score(q, t.name, "task ${t.command}") is .Some(n) { out.push((n, term.palette.Line { title: t.name.clone(), note: "Tasks", icon: 0xe13c, does: "task:${t.name}" })) } } }
+        }
+        .Themes => for (id, name) in a.palette.themes { if term.commands.score(q, name, "") is .Some(n) { if n < 10 { out.push((n, term.palette.Line { title: name.clone(), icon: 0xe1dd, does: id.clone(), on: id == a.theme.id })) } } }
+        .Layouts => {
+            for l in a.layouts { if term.commands.score(q, l.name, "") is .Some(n) { out.push((n, term.palette.Line { title: l.name.clone(), note: "${l.tabs.len()} ${if l.tabs.len() == 1 { "tab" } else { "tabs" }}", icon: 0xe207, does: "open:${l.name}", on: l.name == a.layout })) } }
+            for (title, does, icon) in [("Save Current Layout...", "save", 0xe0b2u32), ("Rename Layout...", "rename", 0xe1f9), ("Delete Layout...", "delete", 0xe1b2)] { if does == "save" || !a.layouts.is_empty() { if term.commands.score(q, title, "") is .Some(n) { out.push((n, term.palette.Line { title: title.clone(), icon, does: does.clone() })) } } }
+        }
+        .RenameLayout | .DeleteLayout => for l in a.layouts { if term.commands.score(q, l.name, "") is .Some(n) { out.push((n, term.palette.Line { title: l.name.clone(), icon: 0xe207, does: l.name.clone() })) } }
+        .Tasks => {
+            for t in a.config.tasks { if t.layout.is_empty() || t.layout == a.layout { if term.commands.score(q, t.name, t.command) is .Some(n) { out.push((n, term.palette.Line { title: t.name.clone(), note: t.command.clone(), icon: 0xe13c, does: "task:${t.name}", keys: if !t.keys.is_empty() { term.commands.signs(term.commands.canonical(t.keys) ?? "") } else { "" } })) } } }
+            if term.commands.score(q, "New Task...", "create") is .Some(n) { out.push((n, term.palette.Line { title: "New Task...", icon: 0xe13d, does: "new" })) }
+        }
+        _ => ()
+    }
+    a.palette.lines.clear()
+    for want in 0u64..60 { for (n, l) in out { if n == want { a.palette.lines.push(term.palette.Line { title: l.title.clone(), note: l.note.clone(), keys: l.keys.clone(), icon: l.icon, does: l.does.clone(), on: l.on }) } } }
+}
+
+pub fn App.palette_rect(a: App) -> ui.Rect {
+    let w = std.num.min(term.palette.W, a.w - 24.0)
+    ui.Rect { x: (a.w - w) / 2.0, y: std.num.max(a.h * 0.08, HEADER + 12.0), w, h: term.palette.HEAD + a.palette.list_h() }
+}
+
+fn App.keep_pick(mut a: App) {
+    if a.palette.lines.is_empty() { a.palette.top = 0.0; return }
+    let room = a.palette.list_h() - term.palette.PAD * 2.0
+    let y = a.palette.pick.to_f32() * term.palette.ROW
+    a.palette.top = std.num.clamp(a.palette.top, std.num.max(y + term.palette.ROW - room, 0.0), std.num.max(y, 0.0))
+}
+
+fn App.palette_key(mut a: App, key: ui.KeyIn) {
+    let n = a.palette.lines.len()
+    match key {
+        .Escape => { a.close_palette(); return }
+        .Enter => { a.accept(); return }
+        .Up => if n > 0 { a.palette.pick = (a.palette.pick + n - 1) % n }
+        .Down => if n > 0 { a.palette.pick = (a.palette.pick + 1) % n }
+        .PageUp => a.palette.pick = std.num.max(a.palette.pick, 8) - 8
+        .PageDown => if n > 0 { a.palette.pick = std.num.min(a.palette.pick + 8, n - 1) }
+        _ => ()
+    }
+    a.keep_pick()
+    a.preview()
+}
+
+/// The theme picked shows at once.
+fn App.preview(mut a: App) { if a.palette.kind is .Themes && a.palette.pick < a.palette.lines.len() { a.effects.push(.Preview(.Some(a.palette.lines[a.palette.pick].does.clone()))) } }
+
+fn App.on_palette(mut a: App, ev: ui.InputEvent) -> bool {
+    let r = a.palette_rect()
+    let line: Option<u64> = if inside(r, ev.x, ev.y) && ev.y > r.y + term.palette.HEAD + term.palette.PAD { let i = ((ev.y - r.y - term.palette.HEAD - term.palette.PAD + a.palette.top) / term.palette.ROW).to_u64(); if i < a.palette.lines.len() && ev.y < r.y + r.h - term.palette.PAD { .Some(i) } else { .None } } else { .None }
+    match ev.kind {
+        .Move => { a.hot = .None; if line is .Some(i) { if !(a.palette.kind is .Themes) { a.palette.pick = i } } }
+        .Down { .. } => if !inside(r, ev.x, ev.y) { a.close_palette() } else if line is .Some(i) { a.palette.pick = i; a.preview() }
+        .Up { .. } => if line is .Some(i) { if i == a.palette.pick { a.accept() } }
+        .Wheel { dy, .. } => a.palette.top = std.num.clamp(a.palette.top + dy, 0.0, std.num.max(a.palette.lines.len().to_f32() * term.palette.ROW + term.palette.PAD * 2.0 - a.palette.list_h(), 0.0))
+        _ => return false
+    }
+    true
+}
+
+fn App.accept(mut a: App) {
+    let kind = a.palette.kind
+    let typed = a.palette.field.value.trim().clone()
+    if kind.asks() {
+        if typed.is_empty() { return }
+        a.palette.open = false
+        match kind {
+            .SaveLayout => { let l = term.layouts.of(a, typed, a.config.is("native_buffer_persistence")); a.layouts.retain { x => x.name != typed }; a.layouts.push(move l); a.layout = typed; a.toast("Layout saved") }
+            .RenameTo => { for l in mut a.layouts { if l.name == a.palette.about { l.name = typed.clone() } }; if a.layout == a.palette.about { a.layout = typed } }
+            _ => {
+                let cut = typed.find("=") ?? { a.toast("Write it as: name = command"); return }
+                let name = typed[0..cut].trim().replace(".", "-").replace(" ", "-")
+                a.effects.push(.Set { part: "", key: "task.$name.command", value: .Some(typed[cut + 1..typed.len()].trim().clone()) })
+                return
+            }
+        }
+        a.effects.push(.Layouts)
+        return
+    }
+    if a.palette.pick >= a.palette.lines.len() { return }
+    let does = a.palette.lines[a.palette.pick].does.clone()
+    match kind {
+        .Themes => { a.palette.open = false; a.effects.push(.Theme(does)) }
+        .Layouts => match does {
+            "save" => a.open_palette(.SaveLayout)
+            "rename" => a.open_palette(.RenameLayout)
+            "delete" => a.open_palette(.DeleteLayout)
+            _ => { a.palette.open = false; a.open_layout(does[5..does.len()].clone()) }
+        }
+        .RenameLayout => { a.palette.about = does.clone(); a.open_palette(.RenameTo); a.palette.field.set(does); a.palette.field.select_all() }
+        .DeleteLayout => { a.palette.open = false; a.palette.about = does.clone(); a.ask = .Some(Ask { title: "Delete Layout?", text: "$does will be forgotten. Its tabs stay open.", yes: "Delete Layout", does: "delete_layout" }) }
+        .Tasks if does == "new" => a.open_palette(.NewTask)
+        _ => { a.palette.open = false; a.run(does) }
+    }
+}
+
+/// The tabs of a layout in place of the ones there are.
+fn App.open_layout(mut a: App, name: str) {
+    let i = a.layouts.view_of().find_index({ l => l.name == name }) ?? return
+    let l = a.layouts[i].clone()
+    for t in mut a.tabs { for p in move std.mem.take(mut t.panes) { a.gone.push(move p) } }
+    a.tabs.clear()
+    a.layout = name.clone()
+    a.restore(l)
+}
+
+pub fn App.restore(mut a: App, l: term.layouts.Layout) {
+    for t in l.tabs {
+        if t.panes.is_empty() { continue }
+        let new = Tab { id: a.next_id(), name: t.name.clone(), pinned: t.pinned }
+        for p in t.panes { new.panes.push(a.make_pane(p.cwd, p.text)) }
+        new.grid = term.layouts.parse(t.grid, t.panes.len()) ?? { let g = term.grid.Grid {}; for k in 1..t.panes.len() { let _ = g.split(k - 1, .Right, k) }; g }
+        new.at = std.num.min(t.at, t.panes.len() - 1)
+        a.tabs.push(move new)
+    }
+    if a.tabs.is_empty() { a.new_tab() } else { a.show(std.num.min(l.at, a.tabs.len() - 1)) }
+}

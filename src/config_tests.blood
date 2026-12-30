@@ -1,0 +1,45 @@
+namespace term.config
+
+test "reads a settings file" {
+    let c = read("# x\ntheme = Aizen Dark\nfont_size = 90\ncursor_style = beam\nscrollback = 500\nkeybind = cmd-p=toggle_command_palette\ntask.build.command = make\nworking_dir = none\nnope = 1\n[colors]\nred = #ff0010\n")
+    assert(c.text("theme") == "aizen-dark")
+    assert(c.text("font_size") == "40")
+    assert(c.text("cursor_style") == "line")
+    assert(c.text("scrollback_history") == "500")
+    assert(c.text("line_height") == "1.40")
+    assert(c.text("working_dir") == "")
+    assert(c.binds.len() == 1)
+    assert(c.tasks[0].command == "make")
+    assert(c.notes.len() == 1)
+    assert(c.notes[0].line == 9)
+    assert(c.colors.lookup("red") == .Some(vt.Rgb { r: 255, g: 0, b: 16 }))
+}
+
+test "writes one key and keeps the rest" {
+    let text = "# Main\n# font_size = 14\ntheme = nord\n\n[colors]\n# red = #000000\n"
+    assert(write(text, "", "font_size", .Some("15")) == "# Main\nfont_size = 15\ntheme = nord\n\n[colors]\n# red = #000000\n")
+    assert(write(text, "", "padding_x", .Some("3")) == "# Main\n# font_size = 14\ntheme = nord\npadding_x = 3\n\n[colors]\n# red = #000000\n")
+    assert(write(text, "colors", "red", .Some("#ffffff")) == "# Main\n# font_size = 14\ntheme = nord\n\n[colors]\nred = #ffffff\n")
+    assert(write(text, "", "theme", .None) == "# Main\n# font_size = 14\n# theme = nord\n\n[colors]\n# red = #000000\n")
+}
+
+test "keybind lines are replaced where they were" {
+    assert(write_binds("a = 1\nkeybind = x=copy\nb = 2\n", ["cmd-j=paste", "cmd-c=unbind"]) == "a = 1\nkeybind = cmd-j=paste\nkeybind = cmd-c=unbind\nb = 2\n")
+}
+
+test "a tidy file says the same" {
+    let text = "theme = nord\nkeybind = cmd-j=paste\ntask.a.command = ls\nfont_size = 13\n[colors]\ncursor = #a0b0c0\n"
+    let a = read(text)
+    let b = read(prettify(text))
+    assert(b.notes.len() == 0)
+    for s in term.specs.TABLE { assert(a.text(s.key) == b.text(s.key)) }
+    assert(b.binds.len() == 1)
+    assert(b.tasks.len() == 1)
+    assert(prettify(prettify(text)) == prettify(text))
+}
+
+test "numbers are short" {
+    assert(shown(1.4) == "1.4")
+    assert(shown(0.05) == "0.05")
+    assert(shown(14.0) == "14")
+}

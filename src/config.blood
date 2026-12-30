@@ -1,0 +1,218 @@
+/// The settings file, `key = value` lines, a `[colors]` section, repeated `keybind` lines and `task.NAME.FIELD`.
+namespace term.config
+
+/// `line` is where a wrong one is, from 1.
+pub struct Note { pub line: u64, pub text: str }
+
+pub struct Task { pub name: str, pub command: str = "", pub layout: str = "", pub dir: str = "", pub keys: str = "" }
+
+/// `values` has only what the file says: ask `Config.text` and the others, which know the defaults.
+@derive(std.Default)
+pub struct Config { values: Map<str, str> = Map.new(), pub colors: Map<str, vt.Rgb> = Map.new(), pub binds: Vec<str> = [], pub tasks: Vec<Task> = [], pub notes: Vec<Note> = [] }
+
+pub const COLORS: [str; 19] = ["foreground", "background", "cursor", "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white", "bright_black", "bright_red", "bright_green", "bright_yellow", "bright_blue", "bright_magenta", "bright_cyan", "bright_white"]
+
+pub fn spec(key: str) -> Option<term.specs.Spec> {
+    for s in term.specs.TABLE { if s.key == key { return .Some(s.clone()) } }
+    .None
+}
+
+pub fn Config.text(c: Config, key: str) -> str {
+    if c.values.lookup(key) is .Some(v) { return v }
+    if spec(key) is .Some(s) { s.default } else { "" }
+}
+
+pub fn Config.is(c: Config, key: str) -> bool { c.text(key) == "true" }
+pub fn Config.num(c: Config, key: str) -> f32 { (std.num.parse_f64(c.text(key)) ?? 0.0).to_f32() }
+pub fn Config.is_set(c: Config, key: str) -> bool { c.values.contains(key) }
+
+fn is_none(s: str) -> bool { s.is_empty() || s.lower() == "none" || s.lower() == "default" }
+
+/// What the file may write in other ways, as the table has it. Nothing when it can't be.
+fn proper(s: term.specs.Spec, value: str) -> Option<str> {
+    let v = value.trim().clone()
+    match s.kind {
+        .Switch => match v.lower() { "true" | "yes" | "on" | "1" => .Some("true"), "false" | "no" | "off" | "0" => .Some("false"), _ => .None }
+        .Choice => {
+            let low = v.lower().replace("-", "_")
+            let said = match low {
+                "auto" | "sync" => "system"
+                "bar" | "beam" | "ibeam" => "line"
+                "box" => "block"
+                "fixed" => "manual"
+                _ => low.clone()
+            }
+            if s.words.split("|").contains(said) { .Some(said) } else { .None }
+        }
+        .Number { least, most, .. } => {
+            let n = try std.num.parse_f64(v)
+            if n is .Ok(x) { if x < least { .Some(shown(least)) } else if x > most { .Some(shown(most)) } else { .Some(v) } } else { .None }
+        }
+        .Theme => if v.is_empty() { .None } else { .Some(theme_id(v)) }
+        .Text => if s.default.is_empty() { .Some(if is_none(v) { "" } else { v }) } else if v.is_empty() { .None } else { .Some(v) }
+    }
+}
+
+/// `Tokyo Night` and `tokyo_night` are `tokyo-night`.
+pub fn theme_id(s: str) -> str {
+    s.trim().lower().replace(" ", "-").replace("_", "-")
+}
+
+/// A number without zeros nobody needs.
+pub fn shown(n: f64) -> str {
+    let hundredths = std.f64.round(n * 100.0).to_i64()
+    let whole = hundredths / 100
+    let rest = (if hundredths < 0 { -hundredths } else { hundredths }) % 100
+    if rest == 0 { "$whole" } else if rest % 10 == 0 { "$whole.${rest / 10}" } else if rest < 10 { "$whole.0$rest" } else { "$whole.$rest" }
+}
+
+pub fn hex(s: str) -> Option<vt.Rgb> {
+    let t = s.trim().replace("#", "")
+    if t.len() != 6 { return .None }
+    let n: u32 = 0
+    for i in 0..6 {
+        let b = t.byte(i)
+        let d = if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else { return .None }
+        n = n * 16 + d.to_u32()
+    }
+    .Some(vt.Rgb { r: (n >> 16).to_u8(), g: (n >> 8 & 255).to_u8(), b: (n & 255).to_u8() })
+}
+
+pub fn of_rgb(c: vt.Rgb) -> str { "#${std.enc.hex_str([c.r, c.g, c.b])}" }
+
+fn has(list: [str], s: str) -> bool { for x in list { if x == s { return true } }; false }
+
+fn color_key(key: str) -> str {
+    let k = key.trim().lower().replace("-", "_").replace("brightblack", "bright_black")
+    match k { "fg" => "foreground", "bg" => "background", _ => k.clone() }
+}
+
+pub fn read(text: str) -> Config {
+    let c = Config {}
+    let part = ""
+    let n: u64 = 0
+    for raw in text.replace("\u{FEFF}", "").lines() {
+        n += 1
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        if line.starts_with("[") && line.ends_with("]") {
+            part = line[1..line.len() - 1].trim().lower()
+            if part != "colors" { c.notes.push(Note { line: n, text: "Unknown section '[$part]'" }) }
+            continue
+        }
+        if !part.is_empty() && part != "colors" { continue }
+        let cut = line.find("=") ?? { c.notes.push(Note { line: n, text: "Invalid syntax: expected 'key = value'" }); continue }
+        let key = line[0..cut].trim().clone()
+        let value = line[cut + 1..line.len()].trim().clone()
+        if part == "colors" && spec(key).is_none() {
+            let name = color_key(key)
+            if !has(COLORS, name) { c.notes.push(Note { line: n, text: "Unknown color key '$key'" }) } else if hex(value) is .Some(rgb) { c.colors.insert(name, rgb) } else { c.notes.push(Note { line: n, text: "Invalid color value '$value' for '$key': expected #RRGGBB" }) }
+            continue
+        }
+        c.root(n, key.lower().replace("-", "_"), key, value)
+    }
+    c.tasks.retain { t => !t.command.is_empty() }
+    c
+}
+
+fn Config.root(mut c: Config, n: u64, key: str, own: str, value: str) {
+    if key == "keybind" { c.binds.push(value.clone()); return }
+    if key.starts_with("task.") { c.task(n, own[5..own.len()].clone(), value); return }
+    let name = match key { "scrollback" => "scrollback_history", "default_working_dir" => "working_dir_fallback", _ => key.clone() }
+    let .Some(s) = spec(name) else {
+        c.notes.push(Note { line: n, text: "Unknown root key '$own'" })
+        return
+    }
+    if proper(s, value) is .Some(v) { c.values.insert(name, v) } else { c.notes.push(Note { line: n, text: "Invalid value '$value' for '$own'" }) }
+}
+
+fn Config.task(mut c: Config, n: u64, rest: str, value: str) {
+    let parts = rest.split(".")
+    if parts.len() != 2 || parts[0].is_empty() { c.notes.push(Note { line: n, text: "Invalid task key 'task.$rest'" }); return }
+    let i = c.tasks.view_of().find_index({ t => t.name == parts[0] }) ?? { c.tasks.push(Task { name: parts[0].clone() }); c.tasks.len() - 1 }
+    match parts[1].lower() {
+        "command" => c.tasks[i].command = value.clone()
+        "layout" => c.tasks[i].layout = if is_none(value) { "" } else { value.clone() }
+        "working_dir" => c.tasks[i].dir = if is_none(value) { "" } else { value.clone() }
+        "keybind" => c.tasks[i].keys = value.clone()
+        _ => c.notes.push(Note { line: n, text: "Invalid task field '${parts[1]}'" })
+    }
+}
+
+/// The key of a line, also of one that is commented out.
+fn key_of(line: str, off: bool) -> str {
+    let l = line.trim().clone()
+    if l.starts_with("#") { if !off { return "" }; l = l[1..l.len()].trim().clone() }
+    let cut = l.find("=") ?? return ""
+    let key = l[0..cut].trim().lower().replace("-", "_")
+    if key.contains(" ") { "" } else { key }
+}
+
+/// Where section `part` starts and ends, in lines. The first has no name.
+fn span(lines: Vec<str>, part: str) -> Option<(u64, u64)> {
+    let from: Option<u64> = if part.is_empty() { .Some(0) } else { .None }
+    for i in 0..lines.len() {
+        let l = lines[i].trim()
+        if !(l.starts_with("[") && l.ends_with("]")) { continue }
+        if from is .Some(f) { return .Some((f, i)) }
+        if l.lower() == "[$part]" { from = .Some(i + 1) }
+    }
+    .Some((from?, lines.len()))
+}
+
+/// `text` with `key` set in a section, or without it; the rest of the file, with its comments, stays as it is.
+pub fn write(text: str, part: str, key: str, value: Option<str>) -> str {
+    let lines: Vec<str> = [l.clone() for l in text.lines()]
+    if span(lines, part).is_none() { if value.is_none() { return text.clone() }; lines.push(""); lines.push("[$part]") }
+    let (from, to) = span(lines, part) ?? (0, lines.len())
+    let at: Option<u64> = .None
+    let off: Option<u64> = .None
+    for i in from..to { if key_of(lines[i], false) == key { at = .Some(i) } else if key_of(lines[i], true) == key { off = .Some(i) } }
+    if value is .Some(v) {
+        let line = "$key = $v"
+        if (if at.is_some() { at } else { off }) is .Some(i) { lines[i] = line } else {
+            let end = to
+            while end > from && lines[end - 1].trim().is_empty() { end -= 1 }
+            let _ = try lines.insert(end, line)
+        }
+    } else if at is .Some(i) { lines[i] = "# ${lines[i].trim()}" }
+    "${std.text.join(lines, "\n")}\n"
+}
+
+/// `text` with these `keybind` lines in place of the ones it has.
+pub fn write_binds(text: str, binds: Vec<str>) -> str {
+    let lines: Vec<str> = [l.clone() for l in text.lines()]
+    let (_, end) = span(lines, "") ?? (0, lines.len())
+    let first: Option<u64> = .None
+    let i = end
+    while i > 0 { i -= 1; if key_of(lines[i], false) == "keybind" { let _ = lines.try_remove(i); first = .Some(i); end -= 1 } }
+    if first.is_none() { for k in 0..end { if key_of(lines[k], true) == "keybind" { first = .Some(k + 1) } } }
+    let at = first ?? end
+    for b in binds { let _ = try lines.insert(at, "keybind = $b"); at += 1 }
+    "${std.text.join(lines, "\n")}\n"
+}
+
+/// The whole file anew: every key with what it means, in the order of the page. Lines that aren't settings come after.
+pub fn prettify(text: str) -> str {
+    let c = read(text)
+    let out = ""
+    let group = ""
+    for s in term.specs.TABLE {
+        if s.group != group { group = s.group.clone(); if !out.is_empty() { out.push("\n") }; out.push("# ${s.section}: ${s.group}\n") }
+        out.push("# ${s.about}\n")
+        out.push(if c.values.lookup(s.key) is .Some(v) { "${s.key} = ${if v.is_empty() { "none" } else { v }}\n" } else { "# ${s.key} = ${if s.default.is_empty() { "none" } else { s.default.clone() }}\n" })
+    }
+    out.push("\n# Keyboard shortcuts\n")
+    for b in c.binds { out.push("keybind = $b\n") }
+    if !c.tasks.is_empty() { out.push("\n# Tasks\n") }
+    for t in c.tasks { for f in [("command", t.command.clone()), ("layout", t.layout.clone()), ("working_dir", t.dir.clone()), ("keybind", t.keys.clone())] { if !f.1.is_empty() { out.push("task.${t.name}.${f.0} = ${f.1}\n") } } }
+    out.push("\n[colors]\n")
+    for k in COLORS { if c.colors.lookup(k) is .Some(rgb) { out.push("$k = ${of_rgb(rgb)}\n") } }
+    out
+}
+
+pub fn color_at(key: str) -> Option<u64> {
+    let k = color_key(key)
+    for i in 0..COLORS.len { if COLORS[i] == k { return .Some(i) } }
+    .None
+}

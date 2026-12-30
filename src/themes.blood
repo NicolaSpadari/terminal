@@ -1,0 +1,69 @@
+/// The colors: two of our own and the collection of iTerm2-Color-Schemes in `assets/themes`, a line for each, and the user's `themes/NAME.json`.
+namespace term.themes
+
+@derive(Eq)
+pub struct Theme { pub id: str, pub name: str, pub background: vt.Rgb, pub foreground: vt.Rgb, pub cursor: vt.Rgb, pub ansi: [vt.Rgb; 16] }
+
+const NIGHT: str = "terminal\tTerminal\t0b1020\te7ebf5\ta7e9a3\t0b1020\tf1b8c5\ta7e9a3\td8d49a\t3a4568\t9fa9d6\t84bbf3\td0d8eb\t30385a\tf1b8c5\ta7e9a3\te7ebf5\t5f6f99\tb3bdd6\tc9e0fa\tf4f7ff"
+
+fn of_line(line: str) -> Option<Theme> {
+    let f = line.split("\t")
+    if f.len() != 21 { return .None }
+    let ansi: [vt.Rgb; 16] = [vt.Rgb { r: 0, g: 0, b: 0 }; 16]
+    for i in 0..16 { ansi[i] = term.config.hex(f[5 + i])? }
+    .Some(Theme { id: f[0].clone(), name: f[1].clone(), background: term.config.hex(f[2])?, foreground: term.config.hex(f[3])?, cursor: term.config.hex(f[4])?, ansi })
+}
+
+/// The theme of those with nothing better.
+pub fn plain() -> Theme { of_line(NIGHT) ?? Theme { id: "", name: "", background: vt.Rgb { r: 0, g: 0, b: 0 }, foreground: vt.Rgb { r: 255, g: 255, b: 255 }, cursor: vt.Rgb { r: 255, g: 255, b: 255 }, ansi: [vt.Rgb { r: 128, g: 128, b: 128 }; 16] } }
+
+pub fn read(text: str) -> Vec<Theme> {
+    let out: Vec<Theme> = []
+    for l in text.lines() { if of_line(l) is .Some(t) { out.push(t) } }
+    out
+}
+
+/// A theme of the user: the names of the colors, each `#rrggbb`, also inside of a `colors` object.
+pub fn of_json(id: str, text: str) -> Option<Theme> {
+    let t = plain()
+    t.id = id.clone()
+    t.name = id.clone()
+    let found: u64 = 0
+    for piece in text.replace("{", ",").replace("}", ",").split(",") {
+        let part = piece.clone()
+        let cut = part.find(":") ?? continue
+        let (head, tail) = (part[0..cut].clone(), part[cut + 1..part.len()].clone())
+        let key = head.replace("\"", "").trim().lower().replace("-", "_").replace("brightblack", "bright_black")
+        let color = term.config.hex(tail.replace("\"", "")) ?? continue
+        let i = term.config.color_at(key) ?? continue
+        t.set(i, color)
+        found += 1
+    }
+    if found == 0 { .None } else { .Some(t) }
+}
+
+/// Color `i` as `term.config.COLORS` counts them.
+pub fn Theme.set(mut t: Theme, i: u64, c: vt.Rgb) { match i { 0 => t.foreground = c, 1 => t.background = c, 2 => t.cursor = c, _ => t.ansi[i - 3] = c } }
+pub fn Theme.get(t: Theme, i: u64) -> vt.Rgb { match i { 0 => t.foreground, 1 => t.background, 2 => t.cursor, _ => t.ansi[i - 3] } }
+
+pub fn find(all: Vec<Theme>, id: str) -> Option<Theme> { for t in all { if t.id == id { return .Some(t.clone()) } }; .None }
+
+/// The one in use: by the system when the settings say so, with the user's own colors over it.
+pub fn chosen(all: Vec<Theme>, c: term.config.Config, dark: bool) -> Theme {
+    let key = if c.text("theme_mode") != "system" { "theme" } else if dark { "theme_dark" } else { "theme_light" }
+    let t = find(all, c.text(key)) ?? find(all, if key == "theme_light" { "terminal-light" } else { "terminal" }) ?? plain()
+    for i in 0..19 { if c.colors.lookup(term.config.COLORS[i]) is .Some(rgb) { t.set(i, rgb) } }
+    t
+}
+
+pub fn Theme.is_light(t: Theme) -> bool { let b = t.background; b.r.to_u32() * 299 + b.g.to_u32() * 587 + b.b.to_u32() * 114 > 127_500 }
+
+pub fn color(c: vt.Rgb, a: f32 = 1.0) -> ui.Color { ui.Color.from_rgb(c.r.to_u32() << 16 | c.g.to_u32() << 8 | c.b.to_u32(), a) }
+
+/// For the widget, which draws the cells.
+pub fn Theme.cells(t: Theme) -> ui.terminal.Theme {
+    ui.terminal.Theme {
+        fg: t.foreground, bg: t.background, cursor: t.cursor, cursor_text: t.background, selection_bg: t.cursor, selection_alpha: 0.35
+        match_bg: t.ansi[3], active_match_bg: t.cursor, link_color: t.ansi[12], ansi: t.ansi
+    }
+}

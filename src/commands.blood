@@ -1,0 +1,221 @@
+/// What can be done by name: the names for the settings file, what the palette and the menus say, and the keys.
+namespace term.commands
+
+/// `menu` is where it is in the menu bar, `part` the group inside of it. Without a `group` the palette doesn't list it.
+pub struct Command { pub id: str, pub title: str, pub group: str = "", pub find: str = "", pub icon: u32 = 0xe09a, pub keys: str = "", pub menu: str = "", pub part: u8 = 0, pub in_menu: str = "" }
+
+/// `keys` are the first ones, more than one with a space between.
+pub const TABLE: [Command; 73] = [
+    Command { id: "new_tab", title: "New Tab", group: "Tabs", find: "create tab", icon: 0xe13d, keys: "cmd-t", menu: "File" }
+    Command { id: "new_window", title: "New Window", group: "Window", find: "create open window", icon: 0xe426, keys: "cmd-n", menu: "File" }
+    Command { id: "rename_tab", title: "Rename Tab", group: "Tabs", find: "title name", icon: 0xe1f9, menu: "File" }
+    Command { id: "split_pane_vertical", title: "Split Pane Vertical", group: "Panes", find: "split pane vertical right", icon: 0xe098, keys: "cmd-d", menu: "File", part: 1 }
+    Command { id: "split_pane_horizontal", title: "Split Pane Horizontal", group: "Panes", find: "split pane horizontal down", icon: 0xe439, keys: "shift-cmd-d", menu: "File", part: 1 }
+    Command { id: "focus_pane_next", title: "Focus Next Pane", group: "Panes", find: "focus pane next cycle", icon: 0xe20a, keys: "cmd-o", menu: "File", part: 1 }
+    Command { id: "close_pane_or_tab", title: "Close Pane or Tab", group: "Panes", find: "close pane tab remove", icon: 0xe1b2, keys: "cmd-w", menu: "File", part: 1 }
+    Command { id: "close_tab", title: "Close Tab", icon: 0xe1b2 }
+    Command { id: "close_pane", title: "Close Pane", group: "Panes", find: "kill close pane", icon: 0xe1b2 }
+    Command { id: "move_tab_left", title: "Move Tab Left", group: "Tabs", find: "reorder tab left", icon: 0xe048, menu: "Window", part: 1 }
+    Command { id: "move_tab_right", title: "Move Tab Right", group: "Tabs", find: "reorder tab right", icon: 0xe049, menu: "Window", part: 1 }
+    Command { id: "switch_tab_left", title: "Switch Tab Left", group: "Tabs", find: "change active tab left", icon: 0xe048, menu: "Window", part: 1 }
+    Command { id: "switch_tab_right", title: "Switch Tab Right", group: "Tabs", find: "change active tab right", icon: 0xe049, menu: "Window", part: 1 }
+    Command { id: "cycle_tabs", title: "Cycle Tabs", group: "Tabs", find: "cycle next tab wrap", icon: 0xe049, keys: "ctrl-tab", menu: "Window", part: 1 }
+    Command { id: "switch_to_tab_1", title: "Switch to Tab 1", keys: "cmd-1" }
+    Command { id: "switch_to_tab_2", title: "Switch to Tab 2", keys: "cmd-2" }
+    Command { id: "switch_to_tab_3", title: "Switch to Tab 3", keys: "cmd-3" }
+    Command { id: "switch_to_tab_4", title: "Switch to Tab 4", keys: "cmd-4" }
+    Command { id: "switch_to_tab_5", title: "Switch to Tab 5", keys: "cmd-5" }
+    Command { id: "switch_to_tab_6", title: "Switch to Tab 6", keys: "cmd-6" }
+    Command { id: "switch_to_tab_7", title: "Switch to Tab 7", keys: "cmd-7" }
+    Command { id: "switch_to_tab_8", title: "Switch to Tab 8", keys: "cmd-8" }
+    Command { id: "switch_to_tab_9", title: "Switch to Tab 9", keys: "cmd-9" }
+    Command { id: "manage_saved_layouts", title: "Saved Layouts", group: "Sessions", find: "saved layouts split panes tabs restore snapshot", icon: 0xe207 }
+    Command { id: "run_task", title: "Run Task", group: "Sessions", find: "task run command layout session", icon: 0xe13c }
+    Command { id: "focus_pane_left", title: "Focus Pane Left", group: "Panes", icon: 0xe20a, keys: "alt-cmd-left" }
+    Command { id: "focus_pane_right", title: "Focus Pane Right", group: "Panes", icon: 0xe20a, keys: "alt-cmd-right" }
+    Command { id: "focus_pane_up", title: "Focus Pane Up", group: "Panes", icon: 0xe20a, keys: "alt-cmd-up" }
+    Command { id: "focus_pane_down", title: "Focus Pane Down", group: "Panes", icon: 0xe20a, keys: "alt-cmd-down" }
+    Command { id: "focus_pane_previous", title: "Focus Previous Pane", group: "Panes", find: "cycle", icon: 0xe20a }
+    Command { id: "focus_pane_1", title: "Focus Pane 1", keys: "alt-cmd-1" }
+    Command { id: "focus_pane_2", title: "Focus Pane 2", keys: "alt-cmd-2" }
+    Command { id: "focus_pane_3", title: "Focus Pane 3", keys: "alt-cmd-3" }
+    Command { id: "focus_pane_4", title: "Focus Pane 4", keys: "alt-cmd-4" }
+    Command { id: "focus_pane_5", title: "Focus Pane 5", keys: "alt-cmd-5" }
+    Command { id: "focus_pane_6", title: "Focus Pane 6", keys: "alt-cmd-6" }
+    Command { id: "focus_pane_7", title: "Focus Pane 7", keys: "alt-cmd-7" }
+    Command { id: "focus_pane_8", title: "Focus Pane 8", keys: "alt-cmd-8" }
+    Command { id: "focus_pane_9", title: "Focus Pane 9", keys: "alt-cmd-9" }
+    Command { id: "resize_pane_left", title: "Resize Pane Left", group: "Panes", icon: 0xe24a, keys: "alt-shift-cmd-left" }
+    Command { id: "resize_pane_right", title: "Resize Pane Right", group: "Panes", icon: 0xe24a, keys: "alt-shift-cmd-right" }
+    Command { id: "resize_pane_up", title: "Resize Pane Up", group: "Panes", icon: 0xe24a, keys: "alt-shift-cmd-up" }
+    Command { id: "resize_pane_down", title: "Resize Pane Down", group: "Panes", icon: 0xe24a, keys: "alt-shift-cmd-down" }
+    Command { id: "toggle_pane_zoom", title: "Toggle Pane Zoom", group: "Panes", find: "zoom pane maximize", icon: 0xe113, keys: "cmd-enter", menu: "View", part: 1 }
+    Command { id: "minimize_window", title: "Minimize Window", keys: "cmd-m" }
+    Command { id: "app_info", title: "About Terminal", group: "App", find: "information version info build", icon: 0xe0f9, menu: "Terminal" }
+    Command { id: "restart_app", title: "Restart App", group: "App", find: "relaunch reopen restart", icon: 0xe149 }
+    Command { id: "open_settings", title: "Settings", group: "Settings", find: "settings preferences options", icon: 0xe154, keys: "cmd-,", menu: "Terminal", part: 1, in_menu: "Settings..." }
+    Command { id: "open_config", title: "Open Settings File", group: "Settings", find: "settings file config edit", icon: 0xe0cc, menu: "Terminal", part: 1, in_menu: "Open Config File..." }
+    Command { id: "prettify_config", title: "Prettify Settings File", group: "Settings", find: "prettify format config settings file tidy sort", icon: 0xe0cc }
+    Command { id: "import_colors", title: "Import Colors", group: "Appearance", find: "theme palette json", icon: 0xe59f, menu: "View", part: 2 }
+    Command { id: "switch_theme", title: "Switch Theme", group: "Appearance", find: "theme palette colors appearance", icon: 0xe1dd, menu: "View", part: 2 }
+    Command { id: "zoom_in", title: "Zoom In", group: "Appearance", find: "font increase", icon: 0xe1b6, keys: "cmd-= cmd-+", menu: "View", part: 1 }
+    Command { id: "zoom_out", title: "Zoom Out", group: "Appearance", find: "font decrease", icon: 0xe1b7, keys: "cmd--", menu: "View", part: 1 }
+    Command { id: "zoom_reset", title: "Reset Zoom", group: "Appearance", find: "font default", icon: 0xe151, keys: "cmd-0", menu: "View", part: 1 }
+    Command { id: "open_search", title: "Find", group: "Search", find: "search lookup text", icon: 0xe151, keys: "cmd-f", menu: "Edit", part: 1 }
+    Command { id: "search_next", title: "Find Next", keys: "cmd-g", menu: "Edit", part: 1 }
+    Command { id: "search_previous", title: "Find Previous", keys: "shift-cmd-g", menu: "Edit", part: 1 }
+    Command { id: "close_search", title: "Close Search" }
+    Command { id: "toggle_search_case_sensitive", title: "Match Case" }
+    Command { id: "quit", title: "Quit Terminal", group: "App", find: "quit exit close", icon: 0xe140, keys: "cmd-q" }
+    Command { id: "toggle_command_palette", title: "Command Palette", keys: "cmd-p", menu: "View" }
+    Command { id: "copy", title: "Copy", keys: "cmd-c" }
+    Command { id: "paste", title: "Paste", keys: "cmd-v" }
+    Command { id: "select_all", title: "Select All", keys: "cmd-a" }
+    Command { id: "clear_screen", title: "Clear Screen", group: "Edit", find: "clear terminal viewport", icon: 0xe28f, keys: "cmd-k" }
+    // Those of the menu of a tab.
+    Command { id: "pin_tab", title: "Pin Tab", icon: 0xe259 }
+    Command { id: "close_other_tabs", title: "Close Other Tabs" }
+    Command { id: "duplicate_tab", title: "Duplicate Tab" }
+    Command { id: "open_link", title: "Open Link" }
+    Command { id: "copy_link", title: "Copy Link" }
+    Command { id: "clear_scrollback", title: "Clear Scrollback" }
+    Command { id: "close_window", title: "Close Window" }
+]
+
+pub fn find(id: str) -> Option<u64> { for i in 0..TABLE.len { if TABLE[i].id == id { return .Some(i) } }; .None }
+
+/// A key, and the command or `task:NAME` it stands for.
+@derive(Eq)
+pub struct Bind { pub keys: str, pub does: str }
+
+const NAMED: [(str, str); 15] = [("up", "↑"), ("down", "↓"), ("left", "←"), ("right", "→"), ("enter", "↩"), ("tab", "⇥"), ("escape", "⎋"), ("backspace", "⌫"), ("space", "Space"), ("delete", "⌦"), ("home", "↖"), ("end", "↘"), ("pageup", "⇞"), ("pagedown", "⇟"), ("insert", "Ins")]
+
+fn joined(m: ui.Mods, key: str) -> str { "${if m.ctrl { "ctrl-" } else { "" }}${if m.opt { "alt-" } else { "" }}${if m.shift { "shift-" } else { "" }}${if m.cmd { "cmd-" } else { "" }}$key" }
+
+pub fn char_of(ch: u32) -> str { let s = ""; std.text.push_char(mut s, std.text.Char(ch)); s }
+
+fn is_letter(key: str) -> bool { let b = key.byte(0); key.len() > 1 || b >= 'a' && b <= 'z' }
+
+/// A key pressed, as the settings write it. A sign such as `+` already says that Shift is held.
+pub fn stroke(key: ui.KeyIn, m: ui.Mods) -> str {
+    let name = match key {
+        .Up => "up", .Down => "down", .Left => "left", .Right => "right", .Enter => "enter", .Tab => "tab", .Escape => "escape"
+        .Backspace => "backspace", .Space => "space", .Delete => "delete", .Home => "home", .End => "end", .PageUp => "pageup", .PageDown => "pagedown", .Insert => "insert"
+        .F { n } => "f$n"
+        .Char { ch } => char_of(ch).lower()
+        .Hotkey { .. } => ""
+    }
+    if name.is_empty() { return "" }
+    joined(ui.Mods { shift: m.shift && is_letter(name), ..m }, name)
+}
+
+/// `secondary-alt-T` as `stroke` says it. Nothing when it is no key.
+pub fn canonical(keys: str) -> Option<str> {
+    let rest = keys.trim().lower()
+    let m = ui.Mods {}
+    loop {
+        let cut = rest.find("-") ?? break
+        if cut == 0 || cut + 1 == rest.len() { break }
+        match rest[0..cut] {
+            "cmd" | "secondary" | "super" | "win" | "command" => m.cmd = true
+            "shift" => m.shift = true
+            "alt" | "option" | "opt" => m.opt = true
+            "ctrl" | "control" => m.ctrl = true
+            _ => return .None
+        }
+        rest = rest[cut + 1..rest.len()].clone()
+    }
+    if rest.is_empty() { return .None }
+    let name = match rest { "return" => "enter", "esc" => "escape", "del" => "delete", "page_up" => "pageup", "page_down" => "pagedown", _ => rest.clone() }
+    let known = std.text.str_width(name) == 1 || name.starts_with("f") && (std.num.parse_u64(name[1..name.len()]) ?? 0) > 0
+    for n in NAMED { known = known || n.0 == name }
+    if known { .Some(joined(ui.Mods { shift: m.shift && is_letter(name), ..m }, name)) } else { .None }
+}
+
+/// The keys in use: ours, then what the settings change one line after the other. `clear` forgets all that came before.
+pub fn binds(c: term.config.Config, mut notes: Vec<str>) -> Vec<Bind> {
+    let out: Vec<Bind> = []
+    for t in TABLE { for k in t.keys.split(" ") { if canonical(k) is .Some(keys) { out.push(Bind { keys, does: t.id.clone() }) } } }
+    for line in c.binds {
+        if line.trim().lower() == "clear" { out.clear(); continue }
+        // The key itself can be `=`.
+        let cut = line.rfind("=") ?? { notes.push("Invalid keybind '$line'"); continue }
+        let does = line[cut + 1..line.len()].trim().lower().replace("-", "_")
+        let keys = canonical(line[0..cut]) ?? { notes.push("Invalid key in keybind '$line'"); continue }
+        out.retain { b => b.keys != keys }
+        if does == "unbind" { continue }
+        if find(does).is_some() { out.push(Bind { keys, does }) } else { notes.push("Unknown command in keybind '$line'") }
+    }
+    for t in c.tasks { if !t.keys.is_empty() { if canonical(t.keys) is .Some(keys) { out.retain { b => b.keys != keys }; out.push(Bind { keys, does: "task:${t.name}" }) } else { notes.push("Invalid key in task '${t.name}'") } } }
+    out
+}
+
+pub fn meant(all: Vec<Bind>, keys: str) -> Option<str> { for b in all { if b.keys == keys { return .Some(b.does.clone()) } }; .None }
+
+/// The key a command is shown with: the last given to it, but for ours with two.
+pub fn keys_of(all: Vec<Bind>, id: str) -> str {
+    let i = find(id)
+    if i is .Some(k) { let own = canonical(TABLE[k].keys.split(" ")[0]) ?? ""; if meant(all, own) == .Some(id.clone()) { return own } }
+    let out = ""
+    for b in all { if b.does == id { out = b.keys.clone() } }
+    out
+}
+
+/// `shift-cmd-p` as `⇧⌘P`.
+pub fn signs(keys: str) -> str {
+    let rest = keys.clone()
+    let out = ""
+    for (name, sign) in [("ctrl-", "⌃"), ("alt-", "⌥"), ("shift-", "⇧"), ("cmd-", "⌘")] { if rest.starts_with(name) && rest.len() > name.len() { out.push(sign); rest = rest[name.len()..rest.len()].clone() } }
+    for n in NAMED { if n.0 == rest { out.push(n.1); return out } }
+    out.push(rest.upper())
+    out
+}
+
+/// The settings' `keybind` lines after `id` got `keys`, or none. What had them loses them.
+pub fn rebind(c: term.config.Config, id: str, keys: str) -> Vec<str> {
+    let none: Vec<str> = []
+    let was = binds(c, mut none)
+    let lines: Vec<str> = []
+    for l in c.binds {
+        let cut = l.rfind("=") ?? { lines.push(l.clone()); continue }
+        let own = canonical(l[0..cut]) ?? ""
+        let does = l[cut + 1..l.len()].trim().lower().replace("-", "_")
+        if does != id && own != keys { lines.push(l.clone()) }
+    }
+    let cleared = c.binds.view_of().any({ l => l.trim().lower() == "clear" })
+    if !cleared { if find(id) is .Some(i) { for k in TABLE[i].keys.split(" ") { if canonical(k) is .Some(own) { if own != keys && meant(was, own).is_some() { lines.push("$own=unbind") } } } } }
+    if !keys.is_empty() && !(!cleared && given(id, keys)) { lines.push("$keys=$id") }
+    lines
+}
+
+fn given(id: str, keys: str) -> bool {
+    let i = find(id) ?? return false
+    for k in TABLE[i].keys.split(" ") { if canonical(k) == .Some(keys.clone()) { return true } }
+    false
+}
+
+/// How well `words` fits what is sought: the lower the better, nothing when it doesn't.
+pub fn score(sought: str, title: str, words: str) -> Option<u64> {
+    let q = sought.trim().lower()
+    if q.is_empty() { return .Some(0) }
+    let t = title.lower()
+    if t.starts_with(q) { return .Some(0) }
+    if t.contains(" $q") { return .Some(1) }
+    if t.contains(q) { return .Some(2) }
+    let w = words.lower()
+    let all = true
+    for part in q.split(" ") { if !part.is_empty() && !t.contains(part) && !w.contains(part) { all = false } }
+    if all { return .Some(3) }
+    // The letters in their order.
+    let at: u64 = 0
+    let gaps: u64 = 0
+    for i in 0..q.len() {
+        if q.byte(i) == ' ' { continue }
+        let from = at
+        while at < t.len() && t.byte(at) != q.byte(i) { at += 1 }
+        if at == t.len() { return .None }
+        if at > from { gaps += 1 }
+        at += 1
+    }
+    .Some(10 + gaps)
+}

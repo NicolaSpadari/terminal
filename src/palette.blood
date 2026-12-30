@@ -1,0 +1,39 @@
+/// The command palette, and the lists that open in its place: themes, layouts, tasks.
+namespace term.palette
+
+@derive(Copy, Eq)
+pub enum Kind { Commands, Themes, Layouts, SaveLayout, RenameLayout, RenameTo, DeleteLayout, Tasks, NewTask }
+
+/// `does` is a command, or what the kind of the list makes of it.
+pub struct Line { pub title: str, pub note: str = "", pub keys: str = "", pub icon: u32 = 0xe09a, pub does: str, pub on: bool = false }
+
+/// `about` is the layout being renamed or deleted.
+@derive(std.Default)
+pub struct Palette { pub open: bool = false, pub kind: Kind = .Commands, pub field: ui.TextField = ui.TextField {}, pub lines: Vec<Line> = [], pub pick: u64 = 0, pub top: f32 = 0.0, pub about: str = "", pub themes: Vec<(str, str)> = [] }
+
+pub const W: f32 = 560.0
+pub const HEAD: f32 = 50.0
+pub const ROW: f32 = 36.0
+pub const PAD: f32 = 8.0
+const MOST: f32 = 9.0
+
+pub fn Kind.hint(k: Kind) -> str {
+    match k {
+        .Commands => "Search commands..."
+        .Themes => "Switch theme..."
+        .Layouts => "Open a saved layout..."
+        .SaveLayout => "Name of the layout"
+        .RenameLayout => "Rename which layout?"
+        .RenameTo => "New name"
+        .DeleteLayout => "Delete which layout?"
+        .Tasks => "Run a task..."
+        .NewTask => "name = command"
+    }
+}
+
+/// Whether what is typed is an answer, not a search.
+pub fn Kind.asks(k: Kind) -> bool { k is .SaveLayout | .RenameTo | .NewTask }
+
+pub fn Palette.list_h(p: Palette) -> f32 { if p.kind.asks() { 0.0 } else { std.num.clamp(p.lines.len().to_f32(), 1.0, MOST) * ROW + PAD * 2.0 } }
+
+pub fn Kind.icon(k: Kind) -> u32 { match k { .Commands => 0xe151, .Themes => 0xe1dd, .Tasks | .NewTask => 0xe13c, _ => 0xe207 } }

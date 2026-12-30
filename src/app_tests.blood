@@ -1,0 +1,174 @@
+namespace term.app
+
+fn window(text: str = "") -> App {
+    let c = term.config.read(text)
+    let none: Vec<str> = []
+    let a = App { win: 2, theme: term.themes.plain(), home: "/Users/me", binds: term.commands.binds(c, mut none), config: move c, measured: true, small: Vec.filled(95, 6.0) }
+    a.new_tab(.Some("/Users/me/site"))
+    a
+}
+
+fn press(mut a: App, x: f32, y: f32, button: ui.Button = .Left) {
+    let ev = ui.InputEvent { kind: .Move, x, y, rect: ui.Rect { x: 0.0, y: 0.0, w: a.w, h: a.h }, mods: ui.Mods {}, time_ns: 0 }
+    update(mut a, .Input(ui.InputEvent { kind: .Move, ..ev }))
+    update(mut a, .Input(ui.InputEvent { kind: .Down { button, clicks: 1 }, ..ev }))
+    update(mut a, .Input(ui.InputEvent { kind: .Up { button }, ..ev }))
+}
+
+test "the version is the one of the package" {
+    assert(term.VERSION == "1.0.0" && term.BLOOD == "0.0.27")
+}
+
+test "the button for a new tab is always at the right end" {
+    let a = window()
+    // One tab alone is only a title, two fill the header.
+    assert(!a.has_strip())
+    let r = a.plus()
+    assert(r.x + r.w + 8.0 == a.w)
+    press(mut a, r.x + 5.0, r.y + 5.0)
+    assert(a.tabs.len() == 2 && a.at == 1 && a.has_strip())
+    let two = a.tab_rects()
+    assert(std.f32.abs(two[0].1.w * 2.0 - a.strip().w) < 1.0)
+    for _ in 0..30 { a.new_tab() }
+    a.fit_strip()
+    assert(a.plus() == r)
+    // Many tabs scroll under it, and the new one is in sight.
+    let all = a.tab_rects()
+    let last = all[all.len() - 1].1
+    assert(last.x + last.w <= a.strip().x + a.strip().w + 0.5 && a.strip().x + a.strip().w <= r.x)
+}
+
+test "tabs close, and the one beside is shown" {
+    let a = window()
+    a.new_tab()
+    a.new_tab()
+    a.show(1)
+    let r = a.tab_rects()[1].1
+    press(mut a, r.x + r.w - 10.0, r.y + 5.0)
+    assert(a.tabs.len() == 2 && a.at == 1 && a.gone.len() == 1)
+    press(mut a, r.x + 5.0, r.y + 5.0, .Middle)
+    assert(a.tabs.len() == 1 && a.at == 0)
+    a.run("close_pane_or_tab")
+    assert(a.tabs.is_empty() && a.closing)
+}
+
+test "a running program is asked about, when the settings want it" {
+    let a = window("warn_on_quit_with_running_process = true")
+    a.looked(a.tabs[0].panes[0].id, "/Users/me/site", "/usr/bin/vim a.txt", true)
+    assert(a.title_of(0) == "vim a.txt")
+    a.run("close_pane_or_tab")
+    assert(a.ask.is_some() && a.tabs.len() == 1)
+    a.answer(false)
+    assert(a.tabs.len() == 1)
+    a.run("close_pane_or_tab")
+    a.answer(true)
+    assert(a.tabs.is_empty())
+}
+
+test "panes split, move the keyboard and close" {
+    let a = window()
+    a.run("split_pane_vertical")
+    a.run("split_pane_horizontal")
+    assert(a.tabs[0].panes.len() == 3 && a.tabs[0].at == 2)
+    a.run("focus_pane_left")
+    assert(a.tabs[0].at == 0)
+    a.run("focus_pane_right")
+    assert(a.tabs[0].at == 1)
+    let w = a.pane_rect(1).w
+    a.run("resize_pane_left")
+    assert(a.pane_rect(1).w > w)
+    a.run("toggle_pane_zoom")
+    assert(a.pane_rect(1) == a.area() && a.pane_rect(0).w == 0.0)
+    a.run("close_pane")
+    assert(a.tabs[0].panes.len() == 2 && !a.tabs[0].zoomed)
+}
+
+test "titles" {
+    let a = window()
+    assert(a.title_of(0) == "~/site")
+    let id = a.tabs[0].panes[0].id
+    a.titled(id, "✳ Claude Code")
+    assert(a.title_of(0) == "✳ Claude Code")
+    a.tabs[0].name = "Mine"
+    assert(a.title_of(0) == "Mine")
+    assert(short_line("node /opt/homebrew/bin/eslint .") == "eslint ." && short_line("/bin/sh /a/b/run.sh -x") == "run.sh -x" && short_line("node server.js") == "node server.js")
+    assert(brief("me@mac:~/work/x") == "~/work/x" && brief("~") == "~" && brief("vim /a/b") == "vim /a/b")
+}
+
+test "the line of a program goes away with it" {
+    let a = window()
+    let id = a.tabs[0].panes[0].id
+    a.looked(id, "", "claude", true)
+    a.hear(id, std.bytes.of_str("\x1b]9;4;3\x07"))
+    let r = a.pane_rect(0)
+    assert(a.bars() == [(id % 1_000_000).to_f32(), r.x, r.y, r.w])
+    a.new_tab()
+    assert(a.bars().is_empty())
+    a.show(0)
+    a.looked(id, "", "", false)
+    assert(a.bars().is_empty())
+}
+
+test "the cursor goes back to the one of the settings" {
+    assert(resets_cursor(std.bytes.of_str("a\x1b[0 qb")) && resets_cursor(std.bytes.of_str("\x1b[ q")))
+    assert(!resets_cursor(std.bytes.of_str("\x1b[2 q")) && !resets_cursor(std.bytes.of_str("0 q")))
+}
+
+test "a layout comes back as it was" {
+    let a = window()
+    a.run("split_pane_vertical")
+    a.run("split_pane_horizontal")
+    a.new_tab(.Some("/tmp"), "", "Logs")
+    a.tabs[1].pinned = true
+    let l = term.layouts.of(a, "work", false)
+    let text = std.json.encode(l)
+    let b = window()
+    b.tabs.clear()
+    b.restore(std.json.decode<term.layouts.Layout>(text) catch { std.json.Bad { .. } => term.layouts.Layout {} })
+    assert(text.contains("Logs"))
+    assert(b.tabs.len() == 2)
+    assert(b.tabs[0].panes.len() == 3)
+    assert(b.tabs[1].name == "Logs" && b.tabs[1].pinned)
+    assert(b.at == 1)
+    assert(term.layouts.draw(b.tabs[0].grid) == term.layouts.draw(a.tabs[0].grid))
+    assert(b.tabs[0].panes[1].cwd == "/Users/me/site")
+}
+
+test "the caret of the line that fades is ours while the widget's blinks" {
+    let a = window("cursor_style = fade")
+    let id = a.tabs[0].panes[0].id
+    let _ = a.tick()
+    a.hear(id, std.bytes.of_str("ab"))
+    a.tabs[0].panes[0].state.flush_snapshot()
+    let _ = a.tick()
+    let m = a.metrics()
+    let c = a.caret()
+    assert(c is .Some(x) && x.at.x == m.pad_x + m.cell_w * 2.0 && x.at.w == 2.0)
+    // Not over what is open, nor when a program wants a block.
+    a.run("toggle_command_palette")
+    assert(a.caret().is_none())
+    a.close_palette()
+    a.hear(id, std.bytes.of_str("\x1b[1 q"))
+    a.tabs[0].panes[0].state.flush_snapshot()
+    let _ = a.tick()
+    assert(a.caret().is_none())
+    let b = window("cursor_style = line")
+    let _ = b.tick()
+    assert(b.caret().is_none())
+}
+
+test "a layout saved with more in it is still read" {
+    let l = std.json.decode<term.layouts.Layout>("{\"name\":\"work\",\"spaces\":[\"One\"],\"at\":0,\"tabs\":[{\"name\":\"\",\"pinned\":false,\"space\":0,\"at\":0,\"grid\":\"1:0\",\"panes\":[{\"cwd\":\"/tmp\",\"text\":\"\"}]}]}") catch { std.json.Bad { .. } => term.layouts.Layout {} }
+    assert(l.name == "work" && l.tabs.len() == 1)
+}
+
+test "a tab is dragged past another, a pinned one stays first" {
+    let a = window()
+    a.new_tab()
+    a.new_tab()
+    let id = a.tabs[2].id
+    a.move_tab(0)
+    assert(a.tabs[0].id == id && a.at == 0)
+    a.tabs[2].pinned = true
+    assert(a.shown() == [2, 0, 1])
+}

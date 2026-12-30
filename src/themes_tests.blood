@@ -1,0 +1,18 @@
+namespace term.themes
+
+test "the system chooses, the user's colors stay over" {
+    let all = read("terminal\tTerminal\t0b1020\te7ebf5\ta7e9a3\t0b1020\tf1b8c5\ta7e9a3\td8d49a\t3a4568\t9fa9d6\t84bbf3\td0d8eb\t30385a\tf1b8c5\ta7e9a3\te7ebf5\t5f6f99\tb3bdd6\tc9e0fa\tf4f7ff\naizen-dark\tAizen Dark\t1a1a1a\td0d6f0\tf8b080\t1a1a1a\tf08898\ta4e09c\tf5dea4\t84b4f8\tc8a2f4\t90dcd0\td0d6f0\t444444\tf08898\ta4e09c\tf5dea4\t84b4f8\tc8a2f4\t90dcd0\tffffff\nbroken\tline\n")
+    assert(all.len() == 2)
+    let c = term.config.read("theme_mode = system\ntheme_dark = aizen-dark\n[colors]\nred = #010203\n")
+    let t = chosen(all, c, true)
+    assert(t.name == "Aizen Dark")
+    assert(t.ansi[1] == vt.Rgb { r: 1, g: 2, b: 3 })
+    assert(chosen(all, c, false).id == "terminal")
+    assert(!t.is_light())
+}
+
+test "a theme of the user" {
+    let t = of_json("mine", "{ \"name\": \"Mine\", \"colors\": { \"background\": \"#ffffff\", \"bright_white\": \"#010203\" } }") ?? plain()
+    assert(t.id == "mine" && t.is_light() && t.ansi[15] == vt.Rgb { r: 1, g: 2, b: 3 })
+    assert(of_json("x", "{}").is_none())
+}

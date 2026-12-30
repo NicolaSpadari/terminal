@@ -1,0 +1,41 @@
+namespace term.commands
+
+fn of(text: str) -> Vec<Bind> { let notes: Vec<str> = []; let b = binds(term.config.read(text), mut notes); assert(notes.is_empty()); b }
+
+test "keys are written one way" {
+    assert(canonical("secondary-alt-shift-Left") == .Some("alt-shift-cmd-left"))
+    assert(canonical("cmd--") == .Some("cmd--"))
+    assert(canonical("cmd-+") == .Some("cmd-+"))
+    assert(canonical("hyper-x").is_none() && canonical("cmd-nope").is_none())
+    assert(stroke(.Char { ch: 'G' }, ui.Mods { cmd: true, shift: true }) == "shift-cmd-g")
+    assert(stroke(.Char { ch: '+' }, ui.Mods { cmd: true, shift: true }) == "cmd-+")
+    assert(signs("alt-shift-cmd-left") == "⌥⇧⌘←" && signs("cmd--") == "⌘-")
+}
+
+test "the settings change the keys" {
+    let b = of("keybind = cmd-t=unbind\nkeybind = cmd-j=new-tab\nkeybind = cmd-==paste\ntask.build.command = make\ntask.build.keybind = cmd-shift-b\n")
+    assert(meant(b, "cmd-t").is_none() && meant(b, "cmd-j") == .Some("new_tab") && meant(b, "cmd-=") == .Some("paste"))
+    assert(meant(b, "shift-cmd-b") == .Some("task:build"))
+    assert(keys_of(b, "new_tab") == "cmd-j" && keys_of(b, "copy") == "cmd-c")
+    assert(of("keybind = clear\nkeybind = cmd-j=paste").len() == 1)
+}
+
+test "every key of ours is a key, every name is its own" {
+    for t in TABLE { for k in t.keys.split(" ") { assert(k.is_empty() || canonical(k).is_some()) } }
+    for i in 0..TABLE.len { assert(find(TABLE[i].id) == .Some(i)) }
+}
+
+test "a command gets another key" {
+    let c = term.config.read("keybind = cmd-j=paste\n")
+    let lines = rebind(c, "new_tab", "cmd-j")
+    let text = std.text.join([("keybind = $l") for l in lines], "\n")
+    let b = of(text)
+    assert(meant(b, "cmd-j") == .Some("new_tab") && meant(b, "cmd-t").is_none() && meant(b, "cmd-v") == .Some("paste"))
+    // Back to its own: nothing is left in the file.
+    assert(rebind(term.config.read(text), "new_tab", "cmd-t").is_empty())
+}
+
+test "what is sought" {
+    assert(score("new", "New Tab", "") == .Some(0) && score("tab", "New Tab", "") == .Some(1) && score("nwt", "New Tab", "").is_some())
+    assert(score("zzz", "New Tab", "create").is_none() && score("create", "New Tab", "create tab") == .Some(3))
+}

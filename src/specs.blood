@@ -1,0 +1,40 @@
+/// The one table of the settings, the file, the page and its search all come from here.
+namespace term.specs
+
+@derive(Copy, Eq)
+pub enum Kind { Switch, Choice, Number { least: f64, most: f64, step: f64 }, Text, Theme }
+
+/// `words` are the values of a choice, `names` what the page calls them, `find` more words for the search.
+pub struct Spec { pub key: str, pub section: str, pub group: str, pub title: str, pub about: str, pub kind: Kind, pub default: str, pub find: str, pub words: str = "", pub names: str = "" }
+
+pub const TABLE: [Spec; 29] = [
+    Spec { key: "working_dir", section: "General", group: "Startup", title: "Working Directory", about: "Initial directory for new sessions", kind: .Text, default: "", find: "working directory cwd startup path" }
+    Spec { key: "working_dir_fallback", section: "General", group: "Startup", title: "Working Directory Fallback", about: "Directory used when working_dir is unset", kind: .Choice, default: "home", find: "working directory fallback cwd startup", words: "home|process", names: "Home|Process" }
+    Spec { key: "native_tab_persistence", section: "General", group: "Startup", title: "Native Tab Persistence", about: "Restore native tabs and pane splits across app restarts", kind: .Switch, default: "false", find: "native tabs panes split restore startup" }
+    Spec { key: "native_layout_autosave", section: "General", group: "Startup", title: "Native Layout Autosave", about: "Auto-save changes back into the currently loaded named layout", kind: .Switch, default: "false", find: "native layout autosave saved snapshot" }
+    Spec { key: "native_buffer_persistence", section: "General", group: "Startup", title: "Native Buffer Persistence", about: "Replay saved buffer text when restoring native layouts", kind: .Switch, default: "false", find: "native buffer scrollback history restore" }
+    Spec { key: "warn_on_quit", section: "General", group: "Safety", title: "Always Warn On Quit", about: "Warn every time you try to quit the app", kind: .Switch, default: "false", find: "quit warning safety always" }
+    Spec { key: "warn_on_quit_with_running_process", section: "General", group: "Safety", title: "Warn On Quit With Running Process", about: "Warn before quitting when a tab has an active process", kind: .Switch, default: "true", find: "quit warning safety process" }
+    Spec { key: "window_width", section: "General", group: "Window defaults", title: "Window Width", about: "Startup window width in pixels before a window size has been saved", kind: .Number { least: 400.0, most: 10000.0, step: 20.0 }, default: "1280", find: "window width startup size" }
+    Spec { key: "window_height", section: "General", group: "Window defaults", title: "Window Height", about: "Startup window height in pixels before a window size has been saved", kind: .Number { least: 300.0, most: 10000.0, step: 20.0 }, default: "820", find: "window height startup size" }
+    Spec { key: "theme_mode", section: "Appearance", group: "Theme", title: "Theme Mode", about: "Use a single theme or switch with system appearance", kind: .Choice, default: "manual", find: "theme mode system auto dark light", words: "manual|system", names: "Manual|Sync with system" }
+    Spec { key: "theme_light", section: "Appearance", group: "Theme", title: "Light Theme", about: "Theme applied when system appearance is light", kind: .Theme, default: "terminal-light", find: "theme light system appearance" }
+    Spec { key: "theme_dark", section: "Appearance", group: "Theme", title: "Dark Theme", about: "Theme applied when system appearance is dark", kind: .Theme, default: "terminal", find: "theme dark system appearance" }
+    Spec { key: "theme", section: "Appearance", group: "Theme", title: "Theme", about: "Current color scheme name", kind: .Theme, default: "terminal", find: "color scheme appearance" }
+    Spec { key: "chrome_contrast", section: "Appearance", group: "Window", title: "Increase Chrome Contrast", about: "Increase contrast of non-terminal UI surfaces", kind: .Switch, default: "false", find: "chrome contrast titlebar panel overlay tab strip" }
+    Spec { key: "background_blur", section: "Appearance", group: "Window", title: "Background Blur", about: "Enable blur effect for transparent backgrounds", kind: .Switch, default: "false", find: "background blur window" }
+    Spec { key: "background_opacity", section: "Appearance", group: "Window", title: "Background Opacity", about: "Window background opacity (0.0 to 1.0)", kind: .Number { least: 0.0, most: 1.0, step: 0.05 }, default: "1", find: "background opacity transparency" }
+    Spec { key: "font_family", section: "Appearance", group: "Typography & spacing", title: "Font Family", about: "Font family used in terminal UI", kind: .Text, default: "Menlo", find: "font typeface text" }
+    Spec { key: "ui_font_family", section: "Appearance", group: "Typography & spacing", title: "UI Font Family", about: "Font family used for tabs, command palette, and settings UI (not the terminal cells)", kind: .Text, default: ".SystemUIFont", find: "font typeface ui chrome tabs settings" }
+    Spec { key: "font_size", section: "Appearance", group: "Typography & spacing", title: "Font Size", about: "Terminal font size in pixels", kind: .Number { least: 8.0, most: 40.0, step: 1.0 }, default: "14", find: "font size text" }
+    Spec { key: "line_height", section: "Appearance", group: "Typography & spacing", title: "Line Height", about: "Terminal line height multiplier (0.8 to 2.5)", kind: .Number { least: 0.8, most: 2.5, step: 0.05 }, default: "1.40", find: "font line height spacing rows" }
+    Spec { key: "padding_x", section: "Appearance", group: "Typography & spacing", title: "Horizontal Padding", about: "Left and right terminal padding", kind: .Number { least: 0.0, most: 200.0, step: 1.0 }, default: "12", find: "padding spacing horizontal" }
+    Spec { key: "padding_y", section: "Appearance", group: "Typography & spacing", title: "Vertical Padding", about: "Top and bottom terminal padding", kind: .Number { least: 0.0, most: 200.0, step: 1.0 }, default: "8", find: "padding spacing vertical" }
+    Spec { key: "cursor_blink", section: "Terminal", group: "Cursor", title: "Cursor Blink", about: "Enable blinking cursor animation", kind: .Switch, default: "true", find: "cursor blink animation" }
+    Spec { key: "cursor_style", section: "Terminal", group: "Cursor", title: "Cursor Style", about: "Shape of the terminal cursor: Line Fade is a line that blinks softly", kind: .Choice, default: "block", find: "cursor shape block line fade smooth", words: "block|line|fade", names: "Block|Line|Line Fade" }
+    Spec { key: "scrollback_history", section: "Terminal", group: "Scrolling", title: "Scrollback History", about: "Lines retained in terminal scrollback", kind: .Number { least: 0.0, most: 100000.0, step: 100.0 }, default: "1000", find: "scrollback history buffer lines" }
+    Spec { key: "mouse_scroll_multiplier", section: "Terminal", group: "Scrolling", title: "Scroll Multiplier", about: "Mouse wheel scroll speed multiplier", kind: .Number { least: 0.1, most: 1000.0, step: 0.5 }, default: "3", find: "scroll mouse speed" }
+    Spec { key: "copy_on_select", section: "Terminal", group: "Clipboard", title: "Copy On Select", about: "Automatically copy selected text to clipboard", kind: .Switch, default: "false", find: "copy select clipboard selection" }
+    Spec { key: "copy_on_select_toast", section: "Terminal", group: "Clipboard", title: "Copy On Select Toast", about: "Show a toast when text is copied on select", kind: .Switch, default: "true", find: "copy select toast" }
+    Spec { key: "clipboard_read", section: "Terminal", group: "Clipboard", title: "Clipboard Read Access", about: "Whether programs may read the clipboard with OSC 52 (ask, allow, or deny)", kind: .Choice, default: "ask", find: "clipboard osc 52 paste read security", words: "ask|allow|deny", names: "Ask|Allow|Deny" }
+]

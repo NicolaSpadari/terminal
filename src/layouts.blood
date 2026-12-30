@@ -1,0 +1,59 @@
+/// Tabs, splits and folders as they were: for the next start, and under a name.
+namespace term.layouts
+
+@derive(std.Json, std.Default)
+pub struct SavedPane { pub cwd: str = "", pub text: str = "" }
+
+@derive(std.Json, std.Default)
+pub struct SavedTab { pub name: str = "", pub pinned: bool = false, pub at: u64 = 0, pub grid: str = "", pub panes: Vec<SavedPane> = [] }
+
+@derive(std.Json, std.Default)
+pub struct Layout { pub name: str = "", pub at: u64 = 0, pub tabs: Vec<SavedTab> = [] }
+
+/// A window as the next start finds it.
+@derive(std.Json, std.Default)
+pub struct Frame { pub x: f64 = 0.0, pub y: f64 = 0.0, pub w: f64 = 0.0, pub h: f64 = 0.0, pub full: bool = false, pub layout: Layout = Layout {} }
+
+/// `1:( 1:0 0.5:[ 1:1 1:2 ] )`: a share and a pane, or a row between round brackets, a column between square ones.
+pub fn draw(g: term.grid.Grid) -> str {
+    let inner = if g.kids.is_empty() { "${g.pane}" } else { std.text.join([draw(k) for k in g.kids], " ") }
+    if g.kids.is_empty() { "${g.size}:$inner" } else if g.down { "${g.size}:[ $inner ]" } else { "${g.size}:( $inner )" }
+}
+
+/// Nothing when it isn't a grid of the panes from 0 to `n` - 1.
+pub fn parse(text: str, n: u64) -> Option<term.grid.Grid> {
+    let words = text.split(" ")
+    let at: u64 = 0
+    let g = part(words, mut at)?
+    let panes: Vec<u64> = []
+    g.panes(mut panes)
+    panes.sort()
+    if at == words.len() && panes == [i for i in 0..n] { .Some(move g) } else { .None }
+}
+
+fn part(words: Vec<str>, mut at: u64) -> Option<term.grid.Grid> {
+    let w = words.get_cloned(at)?
+    at += 1
+    let cut = w.find(":") catch { NotFound { .. } => return .None }
+    let size = (std.num.parse_f64(w[0..cut]) catch { Malformed { .. } => return .None }).to_f32()
+    if !(size > 0.0) { return .None }
+    let what = w[cut + 1..w.len()].clone()
+    if what != "(" && what != "[" { return .Some(term.grid.Grid { pane: std.num.parse_u64(what) catch { _ => return .None }, size }) }
+    let kids: Vec<term.grid.Grid> = []
+    let end = if what == "[" { "]" } else { ")" }
+    while at < words.len() && words[at] != end { kids.push(part(words, mut at)?) }
+    at += 1
+    if kids.len() < 2 { return .None }
+    .Some(term.grid.Grid { size, down: what == "[", kids: move kids })
+}
+
+/// What a window has now. With `texts` also what its shells have written.
+pub fn of(a: term.app.App, name: str, texts: bool) -> Layout {
+    Layout {
+        name: name.clone(), at: a.at
+        tabs: [SavedTab {
+            name: t.name.clone(), pinned: t.pinned, at: t.at, grid: draw(t.grid)
+            panes: [SavedPane { cwd: p.cwd.clone(), text: if texts { p.state.term.format_plain(400).trim().clone() } else { "" } } for p in t.panes]
+        } for t in a.tabs]
+    }
+}

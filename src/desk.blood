@@ -1,0 +1,119 @@
+/// All the windows, the one of the settings, and the menu bar they share.
+namespace term.desk
+
+/// `native/menu.m`, `native/window.m`, `native/feel.m`, `native/frame.m`.
+pub extern service System {
+    fn repeat_keys() = "term_repeat_keys"
+    fn start(fd: i32) = "term_menu_start"
+    fn clear() = "term_menu_clear"
+    fn add(menu: [u8], at: i32, title: [u8], key: [u8], mods: i32, tag: i32) = "term_menu_add"
+    fn take() -> i32 = "term_menu_take"
+    fn pick() = "term_pick"
+    fn picked(mut out: [u8]) -> u64 = "term_picked"
+    fn raise(title: [u8]) = "term_raise"
+    fn take_urls() = "term_take_urls"
+    fn opened(mut out: [u8]) -> u64 = "term_opened"
+    fn restart() = "term_restart"
+    fn resources(mut out: [u8]) -> u64 = "term_resources"
+    fn hold_edges() = "term_hold_edges"
+    fn about(version: [u8]) = "term_about"
+    fn watch_frames() = "term_watch_frames"
+    fn frame(mut at: [f32]) -> i32 = "term_frame"
+    fn fit(mut at: [f32]) -> bool = "term_fit"
+    fn welcome() = "term_welcome"
+    fn drag_window() = "term_drag_window"
+    fn double_click() = "term_double_click"
+    fn minimize() = "term_minimize"
+    fn is_dark() -> bool = "term_is_dark"
+    fn backdrop(clear: bool, blur: bool) = "term_backdrop"
+    fn dropped(i: u64, mut at: [f32], mut out: [u8]) -> u64 = "term_dropped"
+    fn open(what: [u8]) = "term_open"
+    fn edit(path: [u8]) = "term_edit"
+    fn fonts(mut out: [u8]) -> u64 = "term_fonts"
+    fn quit_now() = "term_end"
+    /// `native/bars.m`.
+    fn bars(x: f32, y: f32, lines: [f32], rgb: u32) = "term_bars"
+    /// `native/caret.m`.
+    fn caret(x: f32, y: f32, at: [f32], rgb: u32) = "term_caret"
+}
+
+pub enum Msg { In(u64, term.app.Msg), QuitAll, Tick }
+
+pub struct Desk {
+    pub apps: Vec<term.app.App> = []
+    pub page: term.page.Page
+    pub front: u64 = 0
+    pub last: u64 = 1
+    pub quitting: bool = false
+    /// It starts anew once it has quit.
+    pub again: bool = false
+    pub dark: bool = true
+    pub config: term.config.Config = term.config.Config {}
+    pub binds: Vec<term.commands.Bind> = []
+    pub themes: Vec<term.themes.Theme> = []
+    /// The text of the settings file.
+    pub text: str = ""
+    pub home: str = ""
+    /// Quitting was already asked about.
+    pub sure: bool = false
+    /// Where the keyboard was last sent: the window, and which node of it.
+    pub given: Option<(u64, u64)> = .None
+}
+
+pub fn Desk.index(d: Desk, win: u64) -> Option<u64> { d.apps.view_of().find_index({ a => a.win == win }) }
+pub fn Desk.at_front(d: Desk) -> u64 { d.index(d.front) ?? 0 }
+
+pub fn Desk.update(mut d: Desk, move m: Msg) {
+    match move m {
+        .In(win, inner) => {
+            if inner is .Info(i) { if i.focused { d.front = win } } else if inner is .Input(ev) { if ev.kind is .Down { .. } { d.front = win } }
+            if win == term.page.WIN { d.page.update(move inner); return }
+            let i = d.index(win) ?? return
+            term.app.update(mut d.apps[i], move inner)
+        }
+        .QuitAll => d.quitting = true
+        .Tick => for a in mut d.apps { term.app.update(mut a, .Tick) }
+    }
+}
+
+/// Where the keyboard is to be: the window, the node, and a number that tells it from the others.
+pub fn Desk.focus(d: Desk) -> Option<(u64, ui.Id, u64)> {
+    if d.page.open && d.front == term.page.WIN { return .Some((term.page.WIN, term.page.focus_id(d.page), match d.page.typing { .None => 0, .Some(.Search) => 1, .Some(.Control(i)) => 2 + i, _ => 2 })) }
+    if d.apps.is_empty() { return .None }
+    let a = d.apps[d.at_front()]
+    let n: u64 = if !a.in_field() { 0 } else if a.naming.is_some() { 1 } else { 2 }
+    .Some((a.win, if n == 0 { ui.key("root") } else { term.view.field_id(a) }, n))
+}
+
+const BAR: [(str, i32); 5] = [("Terminal", 0), ("File", 1), ("Edit", 2), ("View", 3), ("Window", 4)]
+
+/// Builds our part of the menu bar with the keys of now. The tag is the place in the table.
+pub fn menus(binds: Vec<term.commands.Bind>) needs { System } {
+    System.clear()
+    for (name, at) in BAR {
+        let own: Vec<u64> = []
+        for part in 0u8..3 { for i in 0..term.commands.TABLE.len { if term.commands.TABLE[i].menu == name && term.commands.TABLE[i].part == part { own.push(i) } } }
+        let n = own.len()
+        let last: Option<u8> = .None
+        for k in 0..n {
+            // The items of the first menu go in one before the other, so from the last.
+            let i = own[if at == 0 { n - 1 - k } else { k }]
+            let c = term.commands.TABLE[i]
+            if last != .None && last != .Some(c.part) || k == 0 { System.add(std.bytes.of_str(name), at, [], [], 0, 0) }
+            last = .Some(c.part)
+            let (key, mods) = equivalent(term.commands.keys_of(binds, c.id))
+            System.add(std.bytes.of_str(name), at, std.bytes.of_str(if c.in_menu.is_empty() { c.title.clone() } else { c.in_menu.clone() }), std.bytes.of_str(key), mods, i.to_i32())
+        }
+    }
+}
+
+/// `shift-cmd-up` as the menu bar wants it: a character, and the keys held as bits.
+fn equivalent(keys: str) -> (str, i32) {
+    let rest = keys.clone()
+    let mods: i32 = 0
+    for (name, bit) in [("ctrl-", 8i32), ("alt-", 4), ("shift-", 2), ("cmd-", 1)] { if rest.starts_with(name) && rest.len() > name.len() { mods += bit; rest = rest[name.len()..rest.len()].clone() } }
+    (match rest { "up" => "\u{F700}", "down" => "\u{F701}", "left" => "\u{F702}", "right" => "\u{F703}", "enter" => "\r", "tab" => "\t", "backspace" => "\u{8}", "escape" => "\u{1B}", "space" => " ", _ => rest.clone() }, mods)
+}
+
+/// Bytes that a function of the system writes, as text.
+pub fn said(room: Vec<u8>, n: u64) -> str { (std.text.from_utf8_slice(room.view_of()[0..std.num.min(n, room.len())]) ?? "").clone() }

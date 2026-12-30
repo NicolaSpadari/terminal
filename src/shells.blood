@@ -1,0 +1,143 @@
+/// The shells of all the windows: starting them, what they write and what they are sent. Nothing here waits, but for the millisecond of `Shells.more`.
+namespace term.shells
+
+/// `native/cwd.c`.
+pub extern service Whereabouts {
+    fn cwd(terminal: i32, mut out: [u8]) -> u64 = "term_cwd"
+    fn line(terminal: i32, mut out: [u8]) -> u64 = "term_line"
+    fn busy(terminal: i32) -> bool = "term_busy"
+}
+
+/// How long one shell is read in one turn: the window draws in between.
+const TURN_NS: u64 = 8_000_000
+/// Bytes in one turn that are more than the echo of a key: only then is it worth waiting for others.
+const MUCH: u64 = 512
+/// The Ghostty we say we are: programs like Claude Code show their progress only to terminals they know.
+const GHOSTTY: str = "1.2.0"
+
+/// `ending` are closed at the next turn, when the loop no longer waits on them; `closers` are the threads that do it.
+pub linear struct Shells { priv open: Vec<ui.terminal.LocalSession>, priv ids: Vec<u64>, priv ending: Vec<ui.terminal.LocalSession>, priv closers: Vec<std.sys.Thread<()>>, pub fds: Vec<i32> }
+
+pub fn Shells.new() -> Shells { Shells { open: Vec.new_linear(), ids: [], ending: Vec.new_linear(), closers: Vec.new_linear(), fds: [] } }
+
+/// The app is closing: the shells are killed.
+pub fn Shells.close(move s: Shells) needs { pty.PtySys, std.os.Libc } {
+    let Shells { open, ids: _, ending, closers, fds: _ } = move s
+    Vec.drain_with(move open) { move x => { let _ = ui.terminal.LocalSession.kill_and_close(move x) } }
+    Vec.drain_with(move ending) { move x => { let _ = ui.terminal.LocalSession.kill_and_close(move x) } }
+    Vec.drain_with(move closers) { move t => std.sys.Thread.join(move t) }
+}
+
+priv fn owner(id: u64) -> u64 { id / 1_000_000 }
+
+/// Reads, sends, starts and closes. Answers the windows with something new to draw.
+pub fn Shells.tend(mut s: Shells, mut apps: Vec<term.app.App>) -> Vec<u64> needs { Whereabouts, pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Threads } {
+    s.end_closed()
+    let i: u64 = 0
+    while i < s.ids.len() {
+        let id = s.ids[i]
+        let k = apps.view_of().find_index({ a => a.win == owner(id) }) ?? { s.retire(id); continue }
+        if s.read(i, mut apps[k]) { i += 1 } else { apps[k].ended(id); s.retire(id) }
+    }
+    let fresh: Vec<u64> = []
+    for a in mut apps {
+        if a.tick() { fresh.push(a.win) }
+        for id in a.to_look() { if s.at(id) is .Some(k) { s.look(k, mut a) }; if !fresh.contains(a.win) { fresh.push(a.win) } }
+        a.stuck = false
+        for ask in move std.mem.take(mut a.asks) {
+            match move ask {
+                .Start { id, size, cwd } => s.start(mut a, id, size, cwd)
+                .Send { id, bytes } => if s.at(id) is .Some(k) { if !s.write(k, bytes.view_of()) { a.toast("The shell can't take that much text at once") } }
+                .Resize { id, size, pixels } => if s.at(id) is .Some(k) { let _ = try s.open.view_linear()[k].resize(size, pixels) }
+            }
+        }
+    }
+    for a in apps { for t in a.gone { s.retire(t.id) } }
+    for k in 0..s.ids.len() { if s.open.view_linear()[k].has_pending_tx() { let _ = s.write(k, []); if s.open.view_linear()[k].has_pending_tx() { for a in mut apps { if a.win == owner(s.ids[k]) { a.stuck = true } } } } }
+    s.fds.clear()
+    for x in s.open.view_linear() { if x.wait_handle().as_raw_fd() is .Some(fd) { s.fds.push(fd) } }
+    fresh
+}
+
+priv fn Shells.at(s: Shells, id: u64) -> Option<u64> { s.ids.view_of().find_index({ n => n == id }) }
+
+/// A login shell, as Mac terminals start it.
+priv fn Shells.start(mut s: Shells, mut a: term.app.App, id: u64, size: vt.GridSize, cwd: str) needs { pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Env } {
+    // Closed before it was started.
+    if a.tabs.view_of().any({ t => t.panes.view_of().any({ p => p.id == id }) }) == false { return }
+    let shell = std.sys.Env.var("SHELL") ?? "/bin/zsh"
+    let home = std.sys.Env.var("HOME") ?? "/"
+    let want = if cwd == "~" { home.clone() } else if cwd.starts_with("~/") { "$home${cwd[1..cwd.len()]}" } else { cwd.clone() }
+    let there = if want.is_empty() { false } else if (try std.sys.Fs.stat(want)) is .Ok(x) { x.kind is .Dir } else { false }
+    let dir = if there { want } else if a.config.text("working_dir_fallback") == "process" { std.sys.Env.var("PWD") ?? home.clone() } else { home.clone() }
+    let env: Vec<(str, str)> = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", "ghostty"), ("TERM_PROGRAM_VERSION", GHOSTTY)]
+    let away: Vec<str> = ["NO_COLOR", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "TERM_SESSION_ID"]
+    // The Finder gives no language, and without one the shell takes accents for bytes.
+    if std.sys.Env.var("LANG").is_none() && std.sys.Env.var("LC_ALL").is_none() { env.push(("LANG", "en_US.UTF-8")) }
+    try {
+        let x = ui.terminal.LocalSession.spawn_with_env(shell, ["-l"], dir, size, env, .None, move away)?
+        s.open.push_linear(move x)
+        s.ids.push(id)
+        a.looked(id, dir, "", false)
+    } catch { std.sys.IoError { .. } => { a.toast("Can't start $shell"); a.ended(id) } }
+}
+
+/// The folder and the program of shell `i` now. One that doesn't let us know keeps what it had.
+priv fn Shells.look(s: Shells, i: u64, mut a: term.app.App) needs { Whereabouts } {
+    let fd = s.open.view_linear()[i].wait_handle().as_raw_fd() ?? return
+    let room: Vec<u8> = Vec.filled(1024, 0)
+    let n = Whereabouts.cwd(fd, mut room)
+    let cwd = (std.text.from_utf8_slice(room.view_of()[0..n]) ?? "").clone()
+    let busy = Whereabouts.busy(fd)
+    let k = if busy { Whereabouts.line(fd, mut room) } else { 0 }
+    a.looked(s.ids[i], cwd, std.text.from_utf8_slice(room.view_of()[0..k]) ?? "", busy)
+}
+
+/// False when the shell has ended.
+priv fn Shells.read(mut s: Shells, i: u64, mut a: term.app.App) -> bool needs { pty.PtySys, std.os.Libc } {
+    let from = std.perf.now_ns()
+    let room = std.bytes.Bytes.new()
+    let heard: u64 = 0
+    while std.perf.now_ns() - from < TURN_NS {
+        room.clear()
+        let got = s.open.items[i].poll_read(mut room) catch { std.sys.IoError { .. } => .Eof }
+        if !room.is_empty() { heard += room.len(); a.hear(s.ids[i], room.view_of()) }
+        match got { .Ready(_) => (), .Pending => if heard < MUCH || !s.more(i) { return true }, .Eof => return false }
+    }
+    true
+}
+
+/// Whether a shell that was writing goes on within a millisecond. The system hands over 1 KB at a time and each wake of the loop draws the
+/// window: without this wait a program that writes its whole screen again costs a picture for each KB.
+priv fn Shells.more(s: Shells, i: u64) -> bool needs { pty.PtySys, std.os.Libc } {
+    let .Some(fd) = s.open.view_linear()[i].wait_handle().as_raw_fd() else { return false }
+    let batch = std.os.poll_batch(fd, 1)
+    (try std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), 1)) is .Ok(n) && n > 0
+}
+
+/// Sends `bytes` after what still waits. False when there is no room for them.
+priv fn Shells.write(mut s: Shells, i: u64, bytes: [u8]) -> bool needs { pty.PtySys, std.os.Libc } {
+    try { let _ = s.open.items[i].send(bytes)?; true } catch { std.sys.IoError { kind, .. } => !(kind is .WouldBlock) }
+}
+
+priv fn Shells.retire(mut s: Shells, id: u64) {
+    let i = s.at(id) ?? return
+    let _ = s.ids.try_remove(i)
+    if s.open.try_remove(i) is .Some(x) { s.ending.push_linear(move x) }
+}
+
+/// Closing hangs up and gives the shell two seconds: on a thread.
+priv fn Shells.end_closed(mut s: Shells) needs { pty.PtySys, std.os.Libc, std.sys.Threads } {
+    while s.ending.try_remove(0) is .Some(x) {
+        let t: std.Result<std.sys.Thread<()>, std.sys.Thread.SpawnError<ui.terminal.LocalSession>> = std.sys.Thread.spawn(move x, std.sys.Thread.Options { name: .Some("closer") }, { move x => { let _ = ui.terminal.LocalSession.close(move x) } })
+        match move t {
+            .Ok(h) => s.closers.push_linear(move h)
+            .Err(e) => { let std.sys.Thread.SpawnError { arg, error: _ } = move e; let _ = ui.terminal.LocalSession.kill_and_close(move arg) }
+        }
+    }
+    let i: u64 = 0
+    while i < s.closers.len_linear() {
+        if !s.closers.view_linear()[i].is_finished() { i += 1; continue }
+        if s.closers.try_remove(i) is .Some(t) { std.sys.Thread.join(move t) }
+    }
+}
