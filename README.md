@@ -54,7 +54,7 @@ It is written in [Blood](https://blood-lang.org), as [Bolt](https://github.com/N
 | | |
 | --- | --- |
 | Size of the app | 4.4 MB |
-| Memory with one tab, at rest | 30 to 40 MB |
+| Memory with one tab | about 83 MB, 48 of them of macOS's graphics driver: an empty Metal app takes 71 |
 | Memory after 400,000 lines and 20 tabs opened and closed | 96 MB |
 | CPU at rest, with the cursor blinking | under 1% |
 

@@ -16,7 +16,7 @@ fn press(mut a: App, x: f32, y: f32, button: ui.Button = .Left) {
 }
 
 test "the version is the one of the package" {
-    assert(term.VERSION == "1.0.0" && term.BLOOD == "0.0.27")
+    assert(term.VERSION == "1.0.1" && term.BLOOD == "0.0.27")
 }
 
 test "the button for a new tab is always at the right end" {
@@ -112,6 +112,17 @@ test "the line of a program goes away with it" {
 test "the cursor goes back to the one of the settings" {
     assert(resets_cursor(std.bytes.of_str("a\x1b[0 qb")) && resets_cursor(std.bytes.of_str("\x1b[ q")))
     assert(!resets_cursor(std.bytes.of_str("\x1b[2 q")) && !resets_cursor(std.bytes.of_str("0 q")))
+}
+
+test "more lines are pasted at once" {
+    let a = window()
+    let id = a.tabs[0].panes[0].id
+    a.asks.clear()
+    a.hear(id, std.bytes.of_str("\x1b[?2004h"))
+    a.tell(.Paste("one\ntwo\x1b[201~"))
+    let sent = ""
+    for x in a.asks { if x is .Send { bytes, .. } { sent.push(std.text.from_utf8_slice(bytes.view_of()) ?? "") } }
+    assert(a.tabs[0].panes[0].state.overlay is .None && sent == "\x1b[200~one\ntwo [201~\x1b[201~")
 }
 
 test "a layout comes back as it was" {
