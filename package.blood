@@ -1,7 +1,7 @@
 /// The window and the menu bar need a little Objective-C (`native/`). Everything else is Blood.
 Package {
     name: "nicolaspadari_terminal"
-    version: "1.0.1"
+    version: "1.0.2"
     toolchain: "0.0.28"
     src: "src"
     entry: "term.main"
