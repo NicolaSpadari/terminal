@@ -7,7 +7,7 @@ pub fn main() -> u8 {
 /// The one of `package.blood`: a test compares them.
 pub const VERSION: str = "1.0.1"
 /// The version of Blood it is built with: the `toolchain` of `package.blood`.
-pub const BLOOD: str = "0.0.27"
+pub const BLOOD: str = "0.0.28"
 
 /// Where things are: the app's own files, the settings, what is remembered. The last two are empty while it is being tried out.
 struct Places { home: str, config: str, state: str }

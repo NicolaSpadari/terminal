@@ -108,7 +108,7 @@ update itself.
 
 ## Development
 
-It needs an Apple silicon Mac with macOS 15, Blood 0.0.27 and the Xcode Command Line Tools.
+It needs an Apple silicon Mac with macOS 15, Blood 0.0.28 and the Xcode Command Line Tools.
 
 ```sh
 blood test
