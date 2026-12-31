@@ -11,6 +11,7 @@ Tabs, splits and themes, and nothing in the way.
 ![macOS 15+](https://img.shields.io/badge/macOS-15%2B%20Apple%20Silicon-22262d?style=flat-square&logo=apple&logoColor=white)
 [![Blood](https://img.shields.io/badge/written%20in-Blood-b3202c?style=flat-square)](https://blood-lang.org)
 [![License: MIT](https://img.shields.io/badge/license-MIT-22262d?style=flat-square)](LICENSE)
+[![BloodPkg](https://bloodpkg.org/badge/nicolaspadari/terminal.svg)](https://bloodpkg.org/pkg/nicolaspadari/terminal/)
 
 [Install](#install) · [Features](#features) · [Size and speed](#size-and-speed) · [Shortcuts](#shortcuts) · [Settings](#settings) · [Limits](#limits) · [Development](#development)
 
